@@ -447,6 +447,22 @@ class Cost(unittest.TestCase):
         with self.assertRaises(ValueError):
             usage.Prices({"nope": 1})
 
+    def test_a_bad_price_table_is_one_error_line(self):
+        # "per" 0 or null, a string price or a model that isn't an object ended cost in a traceback, and NaN printed
+        # `nan` as a cost; view and report refused them at the start
+        home = self._ledger([ev("model.exchange", {"phase": "response", "model": "m",
+                                                   "usage": {"input_tokens": 1, "output_tokens": 1}})])
+        path = os.path.join(home, "prices.json")
+        for body in ({"per": 0, "models": {"m": {"input": 1}}}, {"per": None, "models": {"m": {"input": 1}}},
+                     {"models": {"m": {"input": "abc"}}}, {"models": {"m": 3}}, {"models": {"m": {"output": float("nan")}}}):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(body, f)
+            with self.subTest(body):
+                code, out, err = self._formatted(home, "table", "--prices", path)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(len(err.splitlines()), 1, err)
+                self.assertTrue(err.startswith("tracekit cost: "), err)
+
     def test_missing_ledger_is_an_error_not_an_empty_table(self):
         import io
         from unittest import mock

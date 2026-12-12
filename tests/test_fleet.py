@@ -6,6 +6,7 @@ import html.parser as html_parser
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -382,6 +383,106 @@ class Build(unittest.TestCase):
         self.assertEqual((link["n"], len(link["runs"]), out["names"][link["runs"][0]]["id"]), (fleet.RUNS_MAX + 5, fleet.RUNS_MAX, "r0"))
 
 
+def agent_run(run, calls, at, agent="claude-code", final=True):
+    """A run of `calls` Read calls, one model turn and one file change, 200 seconds from its first record to its last."""
+    r = Run(run, agent, at, final=False)
+    for i in range(calls):
+        r.call(f"c{i}", "Read", ok=True, took=0)
+    r.turn("x", "m").add("ext", {"name": "workspace.effect", "changes": [{"op": "modified"}]})
+    if final:
+        r.add("run.final", {}, after=201 - r.t)
+    return r
+
+
+class Usual(unittest.TestCase):
+    def test_a_run_far_past_its_agents_range_is_marked_on_that_measure_and_no_other(self):
+        base = [agent_run(f"b{i}", 3 + i % 3, NOW - (20 - i) * DAY) for i in range(10)]   # 3 to 5 calls
+        out = fleet.usual(runs_of(*base, agent_run("big", 30, NOW - DAY)), ("default", "big"))
+        rows = {x["measure"]: x for x in out["measures"]}
+        self.assertEqual([m for m, x in rows.items() if x["outside"]], ["calls"])
+        self.assertEqual((rows["calls"]["value"], rows["calls"]["low"], rows["calls"]["median"], rows["calls"]["high"],
+                          rows["calls"]["outside"]), (30, 3, 4, 5, "above"))
+        self.assertEqual({m: x["value"] for m, x in rows.items()},
+                         {"calls": 30, "held": 0, "denied": 0, "errors": 0, "files": 1, "tokens": 110, "duration": 200})
+        self.assertEqual((out["agent"], len(out["runs"]), out["runs"][0]), ("claude-code", 10, "b9"))   # newest first
+        # an ordinary run of the same agent is marked on nothing
+        ordinary = fleet.usual(runs_of(*base, agent_run("ok", 4, NOW - DAY)), ("default", "ok"))
+        self.assertFalse([x for x in ordinary["measures"] if x["outside"]])
+
+    def test_under_five_runs_there_is_no_range(self):
+        base = [agent_run(f"b{i}", 3, NOW - (9 - i) * DAY) for i in range(4)]
+        out = fleet.usual(runs_of(*base, agent_run("big", 900, NOW - DAY)), ("default", "big"))
+        self.assertEqual(len(out["runs"]), 4)
+        self.assertEqual({(x["median"], x["low"], x["high"], x["outside"]) for x in out["measures"]},
+                         {(None, None, None, None)})
+        # the fifth makes one: from 5 to 9 runs the range is what they spanned, and a run past it is not marked
+        out = fleet.usual(runs_of(*base, agent_run("b4", 7, NOW - 2 * DAY), agent_run("big", 900, NOW - DAY)),
+                          ("default", "big"))
+        calls = out["measures"][0]
+        self.assertEqual((calls["n"], calls["low"], calls["high"], calls["outside"]), (5, 3, 7, None))
+        # the mark comes with the tenth run: 9 runs are still too few
+        ten = [agent_run(f"t{i}", 3 + i % 5, NOW - (20 - i) * DAY) for i in range(10)]
+        for n, big, small in ((9, None, None), (10, "above", "below")):
+            for v, mark in ((900, big), (0, small)):
+                out = fleet.usual(runs_of(*ten[:n], agent_run("me", v, NOW - DAY)), ("default", "me"))
+                self.assertEqual((out["measures"][0]["n"], out["measures"][0]["outside"]), (n, mark))
+
+    def test_a_run_with_no_model_turn_has_no_token_count_not_0(self):
+        def quiet(run, at):   # 3 calls and no model turn: an app that does not report them
+            r = Run(run, "claude-code", at)
+            for i in range(3):
+                r.call(f"c{i}", "Read", ok=True, took=0)
+            return r
+
+        base = [agent_run(f"b{i}", 3, NOW - (20 - i) * DAY) for i in range(10)] + [quiet("q", NOW - 2 * DAY)]
+        out = fleet.usual(runs_of(*base, quiet("me", NOW - DAY)), ("default", "me"))
+        rows = {x["measure"]: x for x in out["measures"]}
+        self.assertEqual((rows["tokens"]["value"], rows["tokens"]["n"], rows["tokens"]["outside"]), (None, 10, None))
+        self.assertEqual((rows["calls"]["value"], rows["calls"]["n"]), (3, 11))   # its other measures still count
+        # a run with turns is compared only against the runs that recorded tokens
+        out = fleet.usual(runs_of(*base, agent_run("me", 3, NOW - DAY)), ("default", "me"))
+        self.assertEqual([(x["value"], x["n"], x["median"]) for x in out["measures"] if x["measure"] == "tokens"],
+                         [(110, 10, 110)])
+
+    def test_the_baseline_is_the_agents_earlier_final_runs_of_its_tenant(self):
+        base = [agent_run(f"b{i}", 3, NOW - (30 - i) * DAY) for i in range(fleet.USUAL_RUNS + 3)]
+        others = [agent_run("later", 3, NOW - 100), agent_run("other", 3, NOW - 5 * DAY, agent="codex"),
+                  agent_run("open", 3, NOW - 4 * DAY, final=False),
+                  Run("why", "claude-code", NOW - 3 * DAY, analyzes="b0")]
+        runs = runs_of(*base, *others, agent_run("me", 3, NOW - DAY))
+        runs["acme", "elsewhere"] = agent_run("elsewhere", 3, NOW - 2 * DAY).summary()
+        out = fleet.usual(runs, ("default", "me"))
+        self.assertEqual(out["runs"], [f"b{i}" for i in range(fleet.USUAL_RUNS + 2, 2, -1)])   # the last 20 before it
+        self.assertIsNone(fleet.usual(runs, ("default", "why")))   # a findings run is no agent's run
+        self.assertIsNone(fleet.usual(runs, ("default", "missing")))
+
+    def test_a_run_that_failed_verification_is_never_in_the_range(self):
+        k = lambda i: ("default", f"r{i}")   # noqa: E731
+        good = {k(i): agent_run(f"r{i}", 3, NOW - (9 - i) * DAY).summary() for i in range(5)}
+        bad = agent_run("r5", 900, NOW - 3 * DAY).summary()
+        me = agent_run("r6", 3, NOW - DAY).summary()
+        feed = types.SimpleNamespace(
+            lock=threading.Lock(), fleet_runs={**good, k(5): bad, k(6): me}, fleet_found={},
+            runs={**{x: {"count": s["count"], "failed": None} for x, s in good.items()},
+                  k(5): {"count": bad["count"], "failed": "FAILED"}, k(6): {"count": me["count"], "failed": None}},
+            verify=lambda: (0, [], None), checking=lambda: 0)
+        feed.fleet_state = lambda: view.StoreFeed.fleet_state(feed)
+        page = fleet.Page(feed)
+        out = json.loads(page.usual("default", "r6"))
+        self.assertNotIn("r5", out["runs"])
+        self.assertEqual(out["measures"][0]["high"], 3)
+        self.assertEqual([x["id"] for x in out["not_counted"]["failed"]], ["r5"])
+        self.assertEqual(out["unchecked"], 0)
+        self.assertIsNone(page.usual("default", "r5"))   # nor is it compared itself
+
+    def test_file_changes_count_each_listed_change_and_those_past_the_list_once(self):
+        r = Run("r1", "a", NOW - 100)
+        r.add("ext", {"name": "workspace.effect", "changes": [{"op": "created"}, {"op": "modified"}], "more": 3})
+        r.add("ext", {"name": "workspace.effect", "changes": [{"op": "deleted"}, {"op": "?"}], "more": 0})
+        self.assertEqual(r.summary()["files"], 6)
+        self.assertIsNone(Run("r2", "a", NOW - 100).summary()["files"])   # no look recorded: not 0
+
+
 POLICY = """description: fleet test
 deny:
   - {id: T-RM, tool: rm, pattern: '^', reason: deleting files}
@@ -411,6 +512,41 @@ class Zones(unittest.TestCase):
         time.sleep(0.1)
         page("7d", "UTC")
         self.assertEqual(list(page.kept), [("7d", "UTC")])   # what is older than the ttl is gone
+
+    def test_page_reuses_answer_until_fleet_version_changes_or_ttl_passes(self):
+        calls = [0]
+        now = [100.0]
+        feed = types.SimpleNamespace(
+            fleet_version=1,
+            fleet_state=lambda: (calls.__setitem__(0, calls[0] + 1) or {},
+                                 {"chain": True, "failed": [], "pending": [], "unread": [], "unchecked": 0}))
+        page = fleet.Page(feed)
+        self.assertEqual(page.ttl, 60)
+        with mock.patch.object(fleet.time, "monotonic", side_effect=lambda: now[0]):
+            b1 = page("7d", "UTC")
+            self.assertEqual(calls[0], 1)
+            now[0] = 130.0
+            self.assertEqual(page("7d", "UTC"), b1)   # unchanged within ttl: reused without calling fleet_state
+            self.assertEqual(calls[0], 1)
+            page("24h", "UTC")
+            self.assertEqual(calls[0], 2)
+            self.assertEqual(sorted(page.kept), [("24h", "UTC"), ("7d", "UTC")])
+            # a store change bumps fleet_version: rebuilds immediately and drops stale spans
+            feed.fleet_version = 2
+            now[0] = 135.0
+            page("7d", "UTC")
+            self.assertEqual(calls[0], 3)
+            self.assertEqual(list(page.kept), [("7d", "UTC")])
+            # once the 60 s reuse limit passes, rebuilds so range edges follow the clock
+            now[0] = 195.0
+            page("7d", "UTC")
+            self.assertEqual(calls[0], 4)
+            # ttl=0 never reuses
+            page0 = fleet.Page(feed, ttl=0)
+            page0("7d", "UTC")
+            page0("7d", "UTC")
+            self.assertEqual(calls[0], 6)
+            self.assertEqual(page0.kept, {})
 
 
 class Findings(unittest.TestCase):
@@ -595,6 +731,19 @@ class Store(unittest.TestCase):
         self.assertAlmostEqual(out["tokens"]["cost"], 1500 * 2e-6 + 150 * 10e-6)
         self.assertEqual(out["prices"], {"source": "prices.json", "currency": "USD", "models": 1})
 
+    def test_a_runs_usual_range_is_over_the_verified_runs_of_its_agent(self):
+        self.build_store()
+        self.edit_run(self.bad.run_id)
+        c = self.serve(self.feed(verified=2))
+        status, out = self.get(c, f"/api/usual?tenant=default&run={self.main.run_id}")
+        self.assertEqual((status, out["agent"], out["runs"]), (200, "claude-code", []))   # its agent's only run
+        self.assertEqual({x["measure"]: x["value"] for x in out["measures"]}["calls"], 4)
+        self.assertEqual([x["id"] for x in out["not_counted"]["failed"]], [self.bad.run_id])
+        self.assertEqual(self.get(c, f"/api/usual?tenant=default&run={self.bad.run_id}")[0], 404)   # failed: not compared
+        self.assertEqual(self.get(c, f"/api/usual?tenant=acme&run={self.main.run_id}")[0], 404)
+        self.assertEqual(self.get(c, "/api/usual?run=x")[0], 400)
+        self.assertEqual(self.get(c, f"/api/usual?tenant=default&run={self.main.run_id}", SESSION)[0], 401)
+
     def test_every_request_needs_the_viewers_token_not_a_sign_in(self):
         self.build_store()
         feed = self.feed()
@@ -606,6 +755,111 @@ class Store(unittest.TestCase):
         self.assertEqual(self.get(c, "/api/fleet", SESSION)[0], 403)
         self.assertTrue(self.get(c, "/api/snapshot")[1]["fleet"])
         self.assertNotIn("fleet", self.get(c, "/api/snapshot", SESSION)[1])
+
+    def test_cached_page_reuses_when_idle_and_rebuilds_when_a_new_run_verifies(self):
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        c = self.serve(feed)
+        orig = feed.fleet_state
+        builds = [0]
+
+        def counted():
+            builds[0] += 1
+            return orig()
+
+        feed.fleet_state = counted
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, builds[0], out1["totals"]["calls"]), (200, 1, 6))
+        # an idle refresh with no store change keeps fleet_version steady and reuses the cached answer
+        ver = feed.fleet_version
+        feed.refresh()
+        self.assertEqual(feed.fleet_version, ver)
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, builds[0], out2), (200, 1, out1))
+        # a newly verified run bumps fleet_version and shows up on the very next /api/fleet within the ttl
+        extra = self.client.run(agent="gemini")
+        extra.decide("g1", "Read", {"file_path": "b"})
+        extra.complete("g1")
+        self.finish(extra)
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 4 and not feed.checking(), 30))
+        self.assertGreater(feed.fleet_version, ver)
+        status3, out3 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status3, builds[0], out3["totals"]["calls"]), (200, 2, 7))
+        self.assertIn("gemini", {a["agent"] for a in out3["agents"]})
+        # marking a run for re-checking or stopping verification invalidates the cached answer at once
+        feed.close()   # stop the watcher before mutating its state directly so it cannot race the assertions
+        ver2 = feed.fleet_version
+        feed._again({("default", extra.run_id)})
+        self.assertGreater(feed.fleet_version, ver2)
+        ver3 = feed.fleet_version
+        feed._set_stopped("store unreadable")
+        self.assertGreater(feed.fleet_version, ver3)
+        status4, out4 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status4, builds[0], out4["seal"]["chain"]), (200, 3, False))
+
+    def test_poll_between_listing_and_verification_rebuilds_when_run_verifies(self):
+        """A /api/fleet poll after a new run is listed and before it verifies caches 'unchecked'; _verify's own
+        fleet_version bump must invalidate that cache so the next poll shows the verified run within the 60 s limit."""
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        feed.close()   # drive refresh() deterministically so the poll lands between listing and _verify
+        c = self.serve(feed)
+
+        extra = self.client.run(agent="gemini")
+        extra.decide("g1", "Read", {"file_path": "b"})
+        extra.complete("g1")
+        self.finish(extra)
+
+        feed.pace = time.monotonic() + 3600   # list the new run without verifying it yet
+        feed.refresh()
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, out1["not_counted"]["unchecked"], out1["totals"]["calls"]), (200, 1, 6))
+        self.assertNotIn("gemini", {a["agent"] for a in out1["agents"]})
+
+        ver_listed = feed.fleet_version
+        feed.pace = 0
+        feed.refresh()   # listed is unchanged; only _verify's bump can invalidate the cached answer
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, out2["not_counted"]["unchecked"], out2["totals"]["calls"]), (200, 0, 7))
+        self.assertIn("gemini", {a["agent"] for a in out2["agents"]})
+        self.assertGreater(feed.fleet_version, ver_listed)
+
+    def test_poll_between_listing_and_verification_rebuilds_when_run_fails_verification(self):
+        """A /api/fleet poll before a bad run finishes verifying sees an 'all clear' seal; _verify's bump on failure
+        must invalidate the cache so the next poll lists the failed run and flips the seal."""
+        self.build_store()
+        feed = view.StoreFeed(self.cfg)
+        self.addCleanup(feed.close)
+        feed.fleet = fleet.Page(feed)   # default 60 s reuse limit
+        self.assertTrue(wait_for(lambda: len(feed.fleet_runs) == 3 and not feed.checking(), 30))
+        feed.close()   # drive refresh() deterministically so the poll lands between listing and _verify
+        c = self.serve(feed)
+
+        bad2 = self.client.run(agent="gemini")
+        bad2.decide("b2", "Read", {"file_path": "b"})
+        bad2.complete("b2")
+        self.finish(bad2)
+        self.edit_run(bad2.run_id)
+
+        feed.pace = time.monotonic() + 3600   # list bad2 without verifying it yet
+        feed.refresh()
+        status1, out1 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status1, out1["not_counted"]["unchecked"], out1["not_counted"]["failed"], out1["seal"]["chain"]),
+                         (200, 1, [], True))
+
+        ver_listed = feed.fleet_version
+        feed.pace = 0
+        feed.refresh()   # listed is unchanged; only _verify's bump on failure can invalidate the cached answer
+        status2, out2 = self.get(c, "/api/fleet?range=7d&tz=UTC")
+        self.assertEqual((status2, out2["not_counted"]["unchecked"], out2["seal"]["chain"]), (200, 0, False))
+        self.assertEqual([x["id"] for x in out2["not_counted"]["failed"]], [bad2.run_id])
+        self.assertGreater(feed.fleet_version, ver_listed)
 
 
 class Page(unittest.TestCase):
@@ -646,6 +900,43 @@ class Page(unittest.TestCase):
         text = self.render(out)["html"]
         self.assertIn("no price table", text)
         self.assertNotIn("$", text)
+
+    def usual(self, d, fleet_on=True):
+        from test_view import page_js
+        from test_view_ui import needs_node
+        needs_node(self)
+        return page_js(["esc", "plural", "fmtDur", "fmtInt", "UNAME", "usualHtml"], """
+            const FLEETON = %s, r = { id: "big", agent: "claude-code", records: 9 }, USUAL = new Map([["big", { sig: 9, st: "ready", d: %s, at: Date.now() }]]), USUALAGAIN = 5000;
+            const loadUsual = () => { throw new Error("asked again"); };
+            process.stdout.write(usualHtml(r));""" % (json.dumps(fleet_on), json.dumps(d)))
+
+    def test_the_run_review_shows_where_a_run_sits_against_its_agents_usual_range(self):
+        base = [agent_run(f"b{i}", 3 + i % 3, NOW - (20 - i) * DAY) for i in range(10)]
+        runs = runs_of(*base, agent_run("big", 30, NOW - DAY))
+        d = dict(fleet.usual(runs, ("default", "big")), not_counted={"failed": [{"id": "x", "tenant": "default"}],
+                                                                     "pending": [], "unread": []})
+        html = self.usual(d)
+        for text in ("USUAL RANGE · RUNS REGISTERED AS CLAUDE-CODE", "30 calls · usually 3 to 5 calls (median 4) · ABOVE IT",
+                     "0 errors · always 0 errors", "1 file change · always 1 file change", "3m20 · always 3m20",
+                     "last 10 final runs", "not counted: 1 run of this tenant", "never holds or denies a call"):
+            self.assertIn(text, html)
+        self.assertEqual(html.count("ABOVE IT"), 1)
+        # from 5 to 9 runs: what those runs spanned, not "usually"
+        few = dict(fleet.usual(runs_of(*base[:6], agent_run("big", 30, NOW - DAY)), ("default", "big")),
+                   not_counted={"failed": [], "pending": [], "unread": []})
+        html = self.usual(few)
+        self.assertIn("30 calls · the last 6 runs ranged from 3 to 5 calls", html)
+        self.assertIn("110 tokens · each of the last 6 runs: 110 tokens", html)
+        self.assertNotIn("ABOVE IT", html)   # under 10 runs no mark
+        # a run with no model turn: no token count recorded, not "0 tokens"
+        rows = [dict(x, value=None, outside=None) if x["measure"] == "tokens" else x for x in d["measures"]]
+        html = self.usual(dict(d, measures=rows))
+        self.assertIn("no token counts recorded for this run", html)
+        self.assertNotIn("tokens ·", html)   # no number and no range on its line
+        few["runs"] = few["runs"][:3]
+        self.assertIn("Not enough runs: 3 of the 5 needed", self.usual(few))
+        self.assertIn("still checking 2 runs: the range can change", self.usual(dict(few, unchecked=2)))
+        self.assertEqual(self.usual(d, fleet_on=False), "")   # no FLEET (a sign-in, or no store): no block
 
     def test_month_projection_and_agent_cost_trend_are_plain_on_the_page(self):
         prices = Prices({"models": {"m": {"input": 1}}})
@@ -901,3 +1192,87 @@ class Page(unittest.TestCase):
                          "links": {k: None for k in ("calls", "held", "denied", "errors")}} for i in range(3)]
         out["tools_total"] = 30
         self.assertIn("all 30 tools (top 3 shown)", self.render(out)["html"])
+
+    def test_fleet_refresh_pauses_while_hidden_and_refreshes_when_shown_again(self):
+        from test_view import page_js
+        from test_view_ui import needs_node
+        needs_node(self)
+        page = observe.read_text(observe.UI)
+        self.assertIn("setInterval(refreshFleet, 30000);", page)
+        self.assertIn('document.addEventListener("visibilitychange", refreshFleet);', page)
+        got = json.loads(page_js(["refreshFleet"], """
+            let PAGE = "fleet", FLEETON = true, FLEET = { ok: true }, fleetLoading = 0, loads = 0;
+            const document = { visibilityState: "visible" };
+            const loadFleet = () => { loads++; };
+            refreshFleet();
+            const afterVisible = loads;
+            document.visibilityState = "hidden";
+            refreshFleet();
+            refreshFleet();
+            const afterHidden = loads;
+            document.visibilityState = "visible";
+            refreshFleet();
+            const afterShown = loads;
+            fleetLoading = 1;
+            refreshFleet();
+            const whileLoading = loads;
+            fleetLoading = 0;
+            PAGE = "runs";
+            refreshFleet();
+            const onOtherPage = loads;
+            process.stdout.write(JSON.stringify({ afterVisible, afterHidden, afterShown, whileLoading, onOtherPage }));
+        """))
+        self.assertEqual(got, {"afterVisible": 1, "afterHidden": 1, "afterShown": 2, "whileLoading": 2, "onOtherPage": 2})
+
+    def test_fleet_load_timeout_resets_loading_count_and_recovers_on_next_refresh(self):
+        """A hanging /api/fleet fetch aborts after FLEET_TIMEOUT_MS, brings fleetLoading back to 0, records the error,
+        and lets the next refreshFleet() recover cleanly."""
+        from test_view import page_js
+        from test_view_ui import needs_node
+        needs_node(self)
+        page = observe.read_text(observe.UI)
+        self.assertIn("const FLEET_TIMEOUT_MS = 30000;", page)
+        load_fn = re.search(r"^    async function loadFleet\(.*?^    }$", page, re.M | re.S).group(0)
+        get_fn = re.search(r"^    async function getJSON\(.*?^    }$", page, re.M | re.S).group(0)
+        got = json.loads(page_js(["refreshFleet"], load_fn + "\n" + get_fn + """
+            const FLEET_TIMEOUT_MS = 25;
+            let PAGE = "fleet", FLEETON = true, FLEET = { seq: 1 }, FLEETERR = "", FLEETRANGE = "7d", FLEETASKED = "7d";
+            let FLEETZONE = "UTC", fleetLoading = 0, ENDED = "", SNAPPED = true, calls = 0, scheduled = 0, aborted = 0;
+            const document = { visibilityState: "visible" };
+            const schedule = () => { scheduled++; };
+            const endLive = () => {};
+            const fetch = (path, opts) => {
+              calls++;
+              if (calls === 1) {
+                return new Promise((_, reject) => {
+                  opts.signal.addEventListener("abort", () => {
+                    aborted++;
+                    const err = new Error("aborted");
+                    err.name = "AbortError";
+                    reject(err);
+                  });
+                });
+              }
+              return Promise.resolve({ status: 200, ok: true, json: async () => ({ seq: 2 }) });
+            };
+            (async () => {
+              const first = loadFleet();
+              const loadingDuringHang = fleetLoading;
+              refreshFleet();   // skipped while the first request is in flight
+              const callsDuringHang = calls;
+              await first;
+              const afterTimeout = { loading: fleetLoading, err: FLEETERR, aborted, fleet: FLEET, calls };
+              refreshFleet();   // fleetLoading is back to 0, so the next refresh runs and recovers
+              await new Promise(r => setTimeout(r, 15));
+              const afterRecover = { loading: fleetLoading, err: FLEETERR, fleet: FLEET, calls, scheduled };
+              process.stdout.write(JSON.stringify({ loadingDuringHang, callsDuringHang, afterTimeout, afterRecover }));
+            })();
+        """))
+        self.assertEqual(got["loadingDuringHang"], 1)
+        self.assertEqual(got["callsDuringHang"], 1)
+        self.assertEqual(got["afterTimeout"], {
+            "loading": 0, "err": "timed out after 0.025 s", "aborted": 1, "fleet": {"seq": 1}, "calls": 1,
+        })
+        self.assertEqual(got["afterRecover"], {
+            "loading": 0, "err": "", "fleet": {"seq": 2}, "calls": 2, "scheduled": 2,
+        })

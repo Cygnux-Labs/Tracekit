@@ -27,7 +27,6 @@ from typing import Any, Dict, List, Optional
 
 from .. import privacy, provenance
 from ..format.canon import event_hash as jcs_hash
-from ..policy2.engine import Engine
 from .core import COMMITTED, GENESIS, SCHEMA, UNFINISHED, Run, content_hash, event_hash, load_run, verify
 from .evals import list_runs
 
@@ -385,14 +384,12 @@ class _Writer:
 
 # --------------------------------------------------------------------------- one v2 run
 
-def _result_trust(decision: Dict[str, Any], reasons, engines: Dict[str, Any]) -> str:
+def _result_trust(decision: Dict[str, Any], reasons) -> str:
     """A call's result's trust under the policy its decision records (its `untrusted` list); a policy `reasons` doesn't
-    have reads untrusted, so nothing unknown is shown as trusted."""
-    h = decision.get("policy_hash")
-    if h not in engines:
-        pol = getattr(reasons, "policies", {}).get(h)
-        engines[h] = pol and Engine(pol)
-    return "trusted" if engines[h] and not engines[h].untrusted_results(decision["tool"]) else "untrusted"
+    have reads untrusted, so nothing unknown is shown as trusted. Its Engine is the one `reasons` keeps (view.Reasons):
+    built once for every run imported under them."""
+    eng = reasons.engine(decision.get("policy_hash")) if hasattr(reasons, "engine") else None
+    return "trusted" if eng and not eng.untrusted_results(decision["tool"]) else "untrusted"
 
 
 def _is_call(ex: List[Dict[str, Any]]) -> bool:
@@ -434,7 +431,6 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
     seen: List[Dict[str, Any]] = []        # what the run had observed so far: a model exchange's context
     decision_of: Dict[str, str] = {}       # tool_use id -> the decision event of the exchange that asked for it
     results: Dict[str, Dict[str, Any]] = {}   # tool_use id -> the context entry of the call's result
-    engines: Dict[str, Any] = {}           # policy hash -> its Engine (None: a policy `reasons` doesn't have)
     for r in recs:
         e, d, t = r["event"], r["event"]["data"], r["event"]["type"]
         ev = None
@@ -496,7 +492,7 @@ def convert(recs: List[Dict[str, Any]], out_dir: str, reasons: Dict[str, Dict[st
                         sensitive=dd["decision"] in ("deny", "ask") or bool(dd.get("provenance")), duration_ms=None,
                         policy=pol, provenance=_provenance(call, lambda _, seq: by_seq.get(seq)),
                         # a result's trust under the policy the call was decided under, as the signer indexed it
-                        **({"trust": _result_trust(dd, reasons, engines)} if ran else {}), **extra)
+                        **({"trust": _result_trust(dd, reasons)} if ran else {}), **extra)
             if ran:
                 results[d["tool_use_id"]] = {"ref": ev["result_ref"], "kind": "result", "source": "tool:" + dd["tool"],
                                              "trust": ev["trust"], "from_event": ev["id"], "seen": "gateway"}

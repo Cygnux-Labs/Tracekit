@@ -4,9 +4,10 @@ You are about to merge a pull request an agent wrote. The diff shows what change
 ran the tests after its last edit, which of the PR's files it actually wrote, who answered the call it was held on, or
 whether any of that is what the agent says it did.
 
-`tracekit proof` (experimental) answers from the agent's signed session. It grades six findings, each from signed records
-or from content checked against its signed commitment, and it can hand the reviewer's CI everything it needs to check
-the card without trusting the author: the card the CI posts says what CI verified, not what the author wrote.
+`tracekit proof` (experimental) answers from the agent's signed session. It grades seven findings, each from signed records
+or from content checked against its signed commitment (plus structured PR/commit declarations for Declaration), and it can
+hand the reviewer's CI everything it needs to check the card without trusting the author: the card the CI posts says what CI
+verified, not what the author wrote.
 
 The command's flags are in [viewer](viewer.md#proof-on-a-pull-request); this page is the pull-request workflow.
 
@@ -23,6 +24,7 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 | **People** | no held calls, or every one was answered by a person, by the run's own user (self-approved: the agent runs as that user) or in the app's own prompt (the app's word) | a hold was answered by an agent approver (model output), or not at all | | |
 | **Record** | verified, no gaps | gaps (by kind) or records no checkpoint covers | | |
 | **Policy** | no call denied or held, or each hold ended as the signer recorded | a denied or held call ran anyway | | |
+| **Declaration** | AI assistance declared (PR body checkbox and/or commit trailer) and verified run(s) linked | no AI assistance declared (or PR body declares no AI) while verified run(s) are linked, or conflicting declarations | AI assistance declared, but no verified run is linked (`--no-runs` / `allow-missing-packet`) | no AI assistance declared and no verified run linked (low confidence: unrecorded agent help cannot be ruled out), or neither PR body nor commit range was given |
 
 - **Scope** compares `git diff --name-only` of the PR with the files the linked runs wrote. This is the only place
   content is graded: a PR file counts as written by a run only when the run's last signed workspace change of it has the
@@ -52,6 +54,59 @@ and the record seqs it rests on. The text card, `--json` and `--junit` carry the
 - **People** counts, it never ranks: prompts after the first, held calls, and who answered them (a person, the run's own
   user, an agent approver, or nobody), grouped as [`tracekit report`](viewer.md) groups them.
 - **Policy** is Tracekit's own: the denied and held calls by rule and how each hold ended.
+- **Declaration** compares what the pull request declares about AI help (a small documented list of PR body checkboxes and
+  commit trailers, below) against whether verified runs are linked to the PR. It never fails the default gate (a finding,
+  not a stop), participates in explicit `--fail-on missing|partial` like the other findings, and is left out of the check
+  of what `proof.json` claims beyond CI's card because an author normally exports a packet before opening the PR.
+  The PR body and commit trailers feed **only** `Declaration`: raw PR body text and raw trailer values are never echoed
+  into the card, `--json` or `--junit`, and nothing written in the PR body can make the card claim a person reviewed
+  anything (`People` reads signed run records only).
+
+### Declarations read
+
+`tracekit proof` makes no network requests. It reads only two structured sources:
+
+1. **Commit trailers** (read locally with `git show -s --format=%(trailers:unfold,only)` over the commits from `--commits`):
+   - Dedicated AI-assistance trailer keys (case-insensitive key, any non-empty value): `Assisted-by:`, `AI-Assisted-By:`,
+     `Generated-by:`.
+   - `Co-authored-by:` (values over 512 characters are skipped): counted **only** when the trailing `<mailbox>` matches an
+     exact documented agent address — never a whole company domain or a substring:
+     `<noreply@anthropic.com>` (Claude), `<codex@openai.com>` (OpenAI Codex), `<copilot@github.com>` (GitHub Copilot),
+     `<cursoragent@cursor.com>` (Cursor), `<gemini@google.com>` / `<gemini-code-assist@google.com>` (Gemini),
+     `<aider@aider.chat>` (Aider), `<devin@cognition.ai>` (Devin), `<windsurf@codeium.com>` (Windsurf),
+     `<noreply@opencode.ai>` (OpenCode), `<kilocode@kilocode.ai>` / `<noreply@kilocode.ai>` (Kilo Code),
+     `<cline@cline.bot>` (Cline), `<roo@roocode.com>` (Roo Code), `<q@amazon.com>` (Amazon Q), or an exact
+     `users.noreply.github.com` bot address (`<login>@users.noreply.github.com` or `<digits>+<login>@users.noreply.github.com`
+     for `copilot`, `copilot-swe-agent[bot]`, `github-copilot[bot]`, `devin-ai-integration[bot]`,
+     `gemini-code-assist[bot]`, `claude[bot]`, `codex[bot]`, `cursor[bot]`, `aider[bot]`, `cline[bot]`, `opencode[bot]`,
+     `kilo-code[bot]`, `amazon-q-developer[bot]`). Human co-authors (including employees at those domains), look-alike
+     domains, unlisted bots, and other trailers (`Signed-off-by:`, `Reviewed-by:`, `Acked-by:`, `Tested-by:`) are ignored.
+   - `Made-with:` (values over 512 characters are skipped): counted **only** for an exact listed agent name (`Claude`,
+     `Claude Code`, `Codex`, `OpenAI Codex`, `Copilot`, `GitHub Copilot`, `Cursor`, `Gemini`, `Gemini CLI`, `Aider`,
+     `Devin`, `Windsurf`, `Cline`, `Roo Code`, `OpenCode`, `Kilo Code`, `Amazon Q`) or one of the exact `<mailbox>`
+     addresses above.
+2. **PR body task-list checkboxes** (passed offline via `--pr-body-file FILE`, bounded at 256 KiB; checked boxes `- [x]`,
+   `* [x]` or `+ [x]` at 0–3 leading spaces, case-insensitive `x`, parsed **only after stripping fenced code blocks and
+   HTML `<!-- ... -->` comments**; unchecked `[ ]` items and free-text prose are ignored):
+   - Positive AI-assistance checkboxes: checked items matching `AI/LLM/agent/coding-agent` + `assisted/generated/authored/written/aided/co-authored`, `assisted/generated/authored/written/created/developed by/with` an AI/LLM/agent or listed coding agent, `used/using` AI/LLM/coding-agent/AI tools, `with AI/LLM/agent assistance/help/tools`, or `AI/LLM/coding-agent assistance/help` (guarded against negation directly before the phrase).
+   - Explicit no-AI checkboxes: checked items matching `No AI [assistance/help/tools/used/involvement]`, `Not AI-assisted/generated/authored/written`, `Did not use AI/LLM/agent`, `Written/authored/created/made/developed/built/coded without AI/LLM/agent`, `Without AI/LLM/agent assistance/help/tools`, or `Human-only`. These count as **not declared** (raising confidence to `high` when verified runs are linked, and flagging a contradiction if both a positive and a no-AI box are checked).
+   - Review/approval boxes (such as `- [x] Reviewed by a human`) are ignored completely.
+
+The card prints fixed labels only (`PR body AI-assisted checkbox`, `commit trailer Assisted-by`,
+`commit trailer Co-authored-by (known agent)`, etc.) across the four cases:
+
+| Declared? | Verified runs linked? | Status · confidence | Card line |
+|---|---|---|---|
+| **Declared** | **Runs linked** | `present` · `high` | `AI assistance declared (<sources>); <N> verified run(s) linked` (with PR-file count when available) |
+| **Not declared** | **Runs linked** | `partial` · `high` (explicit no-AI box) or `medium` (absent/unchecked) | `PR body declares no AI assistance, but <N> verified run(s) linked (...)` or `no AI assistance declared (...), but <N> verified run(s) linked (...)` |
+| **Declared** | **No runs linked** | `missing` · `high` | `AI assistance declared (<sources>), but no verified run is linked to this PR` |
+| **Not declared** | **No runs linked** | `inconclusive` · `low` | `no AI assistance declared (...) and no verified run is linked (unrecorded agent help cannot be ruled out)` |
+
+To emit a 0-run card intentionally when a pull request carries no packet, opt in with `--no-runs` on the CLI (or
+`allow-missing-packet: "true"` in the Action): all seven findings are still emitted so `--json` and `--junit` keep one
+shape, with the six run-backed findings marked `inconclusive · low: no packet given`. Without `--no-runs` /
+`allow-missing-packet`, a missing packet remains an error so a typo or a forgotten packet cannot silently pass as a 0-run
+card.
 
 **What fails the job.** By default the reviewer side fails the job only on what the proof says is wrong: a bundle that
 does not verify, an opening that does not open its commitment (the card's first line says FAILED), a check whose last run
@@ -70,6 +125,38 @@ they differ. `--fail-on missing|partial|inconclusive` makes it stricter (a findi
 medium confidence or higher also fails), and `never` fails only an unverified packet. The author's own card, without
 `--packet`, fails only an unverified run unless `--fail-on` is given, so `tracekit proof > proof.md && gh pr comment` keeps
 working. The exit code is `0` for a pass, `1` for a failure, and `2` for a usage or read error.
+
+## Since the run
+
+You come back to a checkout an agent worked in, and it has moved on: your edits, a pull, a teammate's commit.
+`tracekit since [RUN]` (experimental) says what differs from where the run left it, file by file, and which of those
+files the run wrote:
+
+```
+$ tracekit since
+Run 7eb2017ae5481bd174fd1fe3f3bb5207 (verified). Its last look saw HEAD 6aa92dd9a7fd; this checkout is at 6aa92dd9a7fd, with uncommitted changes (git's word: this checkout now, not evidence).
+  M  app.py   written by the run, differs from its last signed change of it
+  ?  new.txt  not written by the run (reads not opened: --content)
+Run side: the verified run's signed records, 3 record(s) opened from the content vault (each read a signed content.accessed). Git side: this checkout, unsigned.
+```
+
+- **The run's side** is its verified records: the HEAD its last workspace look saw, and its last signed change of each
+  file it wrote. A `workspace.effect` record holds commitments, not paths, so the paths come from the content vault
+  (`--dev`, the default; `--config` and `--data-dir` read no vault, and then what the run did to a file is "unknown").
+  Each read is a signed `content.accessed`. `--content` also opens the calls' arguments to say which files it read.
+- **Git's side** is this checkout now, not evidence: the files that differ from the run's HEAD, committed since or not,
+  untracked ones included (`git diff --name-status <head>`, `git ls-files -o --exclude-standard`).
+- **A file the run wrote** is compared by content with the run's last signed change of it, as Scope compares a PR file
+  (LF and CRLF count as one content): its own uncommitted write isn't taken for a later change, and your uncommitted
+  edit of it is found. A file that is as the run left it is listed only where git lists it.
+- **A run with no HEAD** (an older hook, a look that fell back to a walk) is "unknown": nothing is guessed. A HEAD that
+  isn't in this repository (history rewritten, a shallow clone) is said, and only the files the run wrote are compared.
+- **An unverified run** shows nothing from it, names the failure, prints the commands to export and verify it, and
+  exits 1. `--json` prints the same answer as one object.
+
+A look reports only the files that differ from HEAD before or after a call. So a commit or checkout by the run after
+its last change of a file is seen only through a later look at another HEAD (then a file as that HEAD has it is as the
+run left it). Without one, a file the run's checkout put back to HEAD reads as differing from its last signed change.
 
 ## Author: write the packet
 
@@ -96,13 +183,13 @@ content, so a rebase or a first commit links honestly. For a look at the base or
 required, so a person's touch-ups after the agent stay honest. What a run wrote is the same in every repository (an
 empty file, a deleted file, `3.12`), so content alone never links a run: it grades Scope.
 
-Only Claude Code's hook records the repository position (`head`) today. A run from another app has no `head` on its
-looks, so it is never placed: when exactly one such run names a commit of the range in its own `git commit` output it
-is linked weakly by that commit (a SHA in tool output is not re-checked by CI, and a packet can't carry it); otherwise
-the author's packet refuses it (the refusal says the app doesn't record the repository position yet and that only
-Claude Code's hook does), as it refuses a run still open (the refusal names it: if it is another session, pass `--run` with the closed runs and
-the same `--commits`; if it is the session you are in, finish it first; or pass `--open`, which a reviewer's gate
-fails).
+Only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record the repository
+position (`head`) today. A run from another app has no `head` on its looks, so it is never placed: when exactly one such
+run names a commit of the range in its own `git commit` output it is linked weakly by that commit (a SHA in tool output
+is not re-checked by CI, and a packet can't carry it); otherwise the author's packet refuses it (the refusal says the
+app doesn't record the repository position yet and names the apps whose hooks do), as it refuses a run still open (the
+refusal names it: if it is another session, pass `--run` with the closed runs and the same `--commits`; if it is the
+session you are in, finish it first; or pass `--open`, which a reviewer's gate fails).
 To name the runs yourself, use `--run ID --commits RANGE`: they must be placed the same way. When several runs name a
 commit of the range, the command refuses and lists them.
 The card says how strongly: **strong** when the runs are placed; **weak** for a run named without a range, or the newest
@@ -167,6 +254,7 @@ says so and exits `2`.
 - **People** — present · high: 0 prompts after the first; no held calls
 - **Record** — present · high: verified 1 run; no gaps; same-user signer; linked by position
 - **Policy** — present · high: no call was denied or held
+- **Declaration** — present · high: AI assistance declared (PR body AI-assisted checkbox); 1 verified run linked (wrote 1 of 1 PR files)
 ```
 
 The Record line is short on purpose: what the record was captured from and what it cannot see (the agent's hooks and
@@ -199,16 +287,23 @@ jobs:
           proof-packet: .tracekit/packet
           trust: .tracekit/trust.json         # a file in the PR's checkout is read from its base commit
           # fail-on: partial                  # stricter than the default; empty fails only on what the proof says is wrong
+          # allow-missing-packet: "true"      # opt in to a 0-run Declaration card on PRs without a packet
           comment: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 In proof mode the Action reads `trust` from the base commit (the same rule as for `bundle`: a trust file in the pull
-request's checkout is read as it was at the base, and one the pull request adds is refused), runs the reviewer side above, writes the card to the step summary, posts or updates the one
-`github-actions[bot]` comment it already keeps (a read-only fork token degrades to a notice), uploads the JUnit file as the
-`tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits` overrides the range, which defaults to
-the pull request's base and head commits. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for
-`bundle`), and the action says so with an error when it is given neither `bundle` nor `proof-packet`.
+request's checkout is read as it was at the base, and one the pull request adds is refused), extracts `pull_request.body`
+from `$GITHUB_EVENT_PATH` via `python -I` into `$RUNNER_TEMP/tracekit-pr-body.txt` and passes `--pr-body-file` (zero
+network calls and no shell interpolation of the PR body), runs the reviewer side above, writes the card to the step
+summary, posts or updates the one `github-actions[bot]` comment it already keeps (a read-only fork token degrades to a
+notice), uploads the JUnit file as the `tracekit-proof-junit` artifact, and fails the job per `fail-on`. `proof-commits`
+overrides the range, which defaults to the pull request's base and head commits. Setting `allow-missing-packet: "true"`
+opts into running `tracekit proof --no-runs` when `proof-packet` does not exist on disk (a present corrupt, tampered or
+foreign-only packet still fails closed; omitting `allow-missing-packet` keeps a missing packet an error). To refresh the
+card when only the pull request description changes, add `types: [opened, synchronize, reopened, edited]` under
+`on.pull_request`. Proof mode ignores `strict`, `require-anchor`, `key` and `witness` (those are for `bundle`), and the
+action says so with an error when it is given neither `bundle` nor `proof-packet`.
 
 ### Other forges
 
@@ -219,6 +314,88 @@ and let the exit code fail the job:
 ```sh
 tracekit proof --packet .tracekit/packet --trust .tracekit/trust.json --commits origin/main..HEAD --junit proof.xml
 ```
+
+## Git note: attach the packet without files in the tree
+
+Instead of committing `.tracekit/packet` into the branch, you can attach the same packet to the pull request's head
+commit as a git note under `refs/notes/tracekit` (overrideable with `--notes-ref`, which must stay under `refs/notes/`).
+The note holds a self-contained UTF-8 JSON envelope (`tracekit.proof.note.v1`) carrying a deterministic deflated zip of
+the exact packet layout (`runs.tkb` or `runs/*.tkb`, `openings.json`, `proof.json`), capped at 1 MiB on write (2 MiB on
+read, with bounded deflated-only extraction), so verification stays offline with no external artifact store.
+
+### Author: attach and push the note
+
+```sh
+tracekit proof --commits origin/main..HEAD --note-out
+git push origin refs/notes/tracekit
+```
+
+`--note-out` attaches the note to the head commit of `--commits` (the same range or single commit SHA you pass for a
+packet in the tree, and `--open-prompts` works the same way) and prints a confirmation line on stderr with the note
+size, target commit, ref, and push command. It refuses to silently overwrite an existing note on that commit; remove
+the old note first and rerun:
+
+```sh
+git notes --ref=tracekit remove <commit>
+tracekit proof --commits origin/main..HEAD --note-out
+```
+
+Because `refs/notes/tracekit` is a single ref across commits, if another author pushed notes to the same remote in the
+meantime, fetch into `FETCH_HEAD` and merge before pushing (notes on distinct commits merge cleanly):
+
+```sh
+git fetch origin refs/notes/tracekit
+git notes --ref=tracekit merge FETCH_HEAD
+git push origin refs/notes/tracekit
+```
+
+### Reviewer: fetch and verify the note in CI
+
+```sh
+git fetch origin +refs/notes/tracekit:refs/notes/tracekit
+tracekit proof --note --trust .tracekit/trust.json --commits origin/main..HEAD
+```
+
+On a pull request from a fork, the author pushes `refs/notes/tracekit` to their fork and CI fetches that ref from the
+fork's URL instead of `origin`.
+
+The note itself is written by the author and proves nothing on its own. `--note` checks `packet_sha256` against the
+decoded zip and `runs` against every verified run held in the packet's bundles (including any graded out as not this
+PR's work), extracts only allowed deflated packet files into a temporary directory under strict size and path checks,
+and runs the exact same offline verification and position re-linking as `--packet`. On a verified note it produces the
+same card as the same packet in the tree. When the notes ref is not fetched, the head commit has no note, the note is
+malformed, mismatched, or over the limit, the bundle fails verification against `--trust`, or no run in the note is
+placed at the PR's commits, CI prints a FAILED card reading `note not backed by a verified run`, grades nothing, and
+exits `1` (even under `--fail-on never`).
+
+### Rebase and amend
+
+By default, `git rebase` and `git commit --amend` leave notes behind on the old commit SHA. When CI checks the new head
+commit, `--note` fails with `note not backed by a verified run` (no note on commit) and reminds the author to re-attach
+it with `--note-out` or configure git to carry notes across rewrites:
+
+```sh
+git config notes.rewriteRef refs/notes/tracekit
+```
+
+When a note is carried across a rebase onto a newer base, CI still verifies the bundle and re-checks placement: a run
+whose signed look saw an ancestor of the new base links only when its last write of a PR file matches the new head's
+content (`Scope` checks every PR file). A clean rebase verifies; a rebase that changed files away from the run's writes
+or a note copied onto a branch from a different base fails as `note not backed by a verified run`. Copied onto another
+branch that shares the same base commit, the run is still placed at that base (just as with a packet copied in the
+tree), so the card verifies with `Scope` missing, `Tests` partial, and the author's card listed as saying more (exiting
+`0` unless `--fail-on missing`).
+
+### Packet in the tree vs. git note
+
+| Need | Packet in the tree (`--packet-out` / `--packet`) | Git note (`--note-out` / `--note`) |
+|---|---|---|
+| Clean diffs, tree and clones | Adds `.tracekit/packet/*` to PR diffs and checkouts (deleting before merge discards the proof) | Keeps diffs, working tree and default `git clone` clean while keeping proof attached to the commit |
+| Already-pushed or merged commits | Requires a new commit (changes SHA, breaks commit signatures, impossible after merge) | Can be attached post-hoc to any immutable pushed, tagged or merged commit |
+| Concurrent PRs | Fixed path (`.tracekit/packet`) conflicts across parallel PRs | Keyed per commit SHA; no tree merge conflicts (concurrent pushes only merge `refs/notes/tracekit`) |
+| CI and fork setup | Zero extra fetch config; `actions/checkout` brings the packet automatically | CI must explicitly fetch `refs/notes/tracekit` (from the fork on fork PRs) |
+| Rebase / amend ergonomics | Travels with the commit automatically | Stays on old SHA unless `notes.rewriteRef` is set or re-attached |
+| Oversized multi-run sessions | No 1 MiB note cap | Capped at 1 MiB encoded note; use `--packet-out` for larger sessions |
 
 ## What it cannot see
 

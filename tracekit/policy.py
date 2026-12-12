@@ -4,6 +4,7 @@ decision is auditable. An unusable policy raises PolicyError; it never silently 
 The *effective* policy (after `extends`) is what gets hashed, recorded in run.start, sent to
 the signer and put in bundles, as canonical JSON.
 """
+import functools
 import json
 import os
 import re
@@ -33,6 +34,14 @@ try:  # Python 3.11 moved the regex parser
     from re import _constants as _sre_c, _parser as _sre_p
 except ImportError:  # pragma: no cover - Python 3.9 / 3.10
     import sre_constants as _sre_c, sre_parse as _sre_p
+
+
+@functools.lru_cache(maxsize=4096)
+def parsed(pattern):
+    """sre's parse of `pattern`, once a process: the checks and the prefilters (compile.literals, prefixes,
+    requirements) each walk it, and a pack's build and its Engine parsed every pattern six times or more. Shared: read
+    it, never change it. A raise is not cached."""
+    return _sre_p.parse(pattern)
 
 WINDOW, STEP = 16 * 1024, 12 * 1024   # longer subjects are matched in overlapping windows: padding cannot hide a command
 MAX_SUBJECT = 256 * 1024     # beyond this a subject counts as matching every rule that applies to the tool (fail safe)
@@ -91,9 +100,9 @@ def _risky(items):
 
 def check_regex(pattern):
     """Raise re.error for a bad pattern and PolicyError for one that risks catastrophic backtracking."""
-    parsed = _sre_p.parse(pattern)
+    tree = parsed(pattern)
     re.compile(pattern)
-    if _risky(parsed):
+    if _risky(tree):
         raise PolicyError("regex has a repeat of a repeat (e.g. '(a+)+'), which can hang matching; "
                           "rewrite it with a bounded or non-nested form")
 

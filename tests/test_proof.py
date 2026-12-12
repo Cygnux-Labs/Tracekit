@@ -1,5 +1,6 @@
 """`tracekit proof`: verified Markdown summary of one or more v2 runs for a pull request.
 python3 -m pytest tests/test_proof.py -q"""
+import base64
 import contextlib
 import hashlib
 import io
@@ -9,11 +10,15 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+import zipfile
+import zlib
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -1055,7 +1060,9 @@ class ProofTest(unittest.TestCase):
         code, out, err = _run_cli(["help", "proof"])
         self.assertEqual((code, err), (0, ""))
         self.assertIn("usage: tracekit proof", out)
-        self.assertNotIn("--pr", out)
+        self.assertNotRegex(out, r"--pr(?:\s|$)")
+        self.assertIn("--pr-body-file", out)
+        self.assertIn("--no-runs", out)
         self.assertIn("--commits", out)
         self.assertIn("tracekit proof is experimental", out)
 
@@ -1590,7 +1597,8 @@ class ProofTest(unittest.TestCase):
                                    final_text="Fixed.")
         doc = proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect)
         f = self._findings(doc)
-        self.assertEqual([x["id"] for x in doc["findings"]], ["ask", "scope", "tests", "people", "record", "policy"])
+        self.assertEqual([x["id"] for x in doc["findings"]],
+                         ["ask", "scope", "tests", "people", "record", "policy", "declaration"])
         for x in doc["findings"]:
             self.assertIn(x["status"], ("present", "partial", "missing", "inconclusive"))
             self.assertIn(x["confidence"], ("high", "medium", "low"))
@@ -2079,7 +2087,8 @@ class ProofTest(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:   # a packet needs looks CI can place
             proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
                         packet_out=os.path.join(self.root, "nohead-packet"))
-        self.assertIn("only Claude Code's hook does", str(ctx.exception))
+        self.assertIn("only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI "
+                      "do", str(ctx.exception))
 
     def test_a_run_is_placed_by_a_base_a_range_commit_or_a_look_before_any_commit(self):
         def run(*heads):
@@ -2778,7 +2787,7 @@ class ProofTest(unittest.TestCase):
             with open(summary, encoding="utf-8") as f:
                 self.assertEqual(f.read(), ok.stdout)
             junit = ElementTree.parse(os.path.join(temp, "runner", "tracekit-proof.xml")).getroot()
-            self.assertEqual((junit.get("tests"), junit.get("failures")), ("6", "0"))
+            self.assertEqual((junit.get("tests"), junit.get("failures")), ("7", "0"))
             with open(os.path.join(temp, "runner", "tracekit-verify.code"), encoding="utf-8") as f:
                 self.assertEqual(f.read().strip(), "0")
             # no fail-on (the action's default): the reviewer's default gate, not the strict one
@@ -2830,8 +2839,8 @@ class ProofTest(unittest.TestCase):
         suite = ElementTree.parse(out).getroot()
         self.assertEqual(suite.tag, "testsuite")
         cases = {c.get("name"): c for c in suite.iter("testcase")}
-        self.assertEqual(list(cases), ["Ask", "Scope", "Tests", "People", "Record", "Policy"])
-        self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("skipped")), ("6", "1", "1"))
+        self.assertEqual(list(cases), ["Ask", "Scope", "Tests", "People", "Record", "Policy", "Declaration"])
+        self.assertEqual((suite.get("tests"), suite.get("failures"), suite.get("skipped")), ("7", "1", "2"))
         self.assertIsNotNone(cases["Tests"].find("failure"))
         self.assertIn("no test, lint or build ran", cases["Tests"].find("failure").get("message"))
         self.assertIsNotNone(cases["Scope"].find("skipped"))
@@ -2884,6 +2893,1053 @@ class ProofTest(unittest.TestCase):
         self.assertEqual(_run_cli([*base, "--run", "nope"])[0], 2)
         self.assertEqual(_run_cli([*base, "--fail-on", "sometimes"])[0], 2)
         self.assertEqual(_run_cli([*base, "--run", stale, "--fail-on", "never"])[0], 0)
+
+    def _git_in(self, repo, *args, stdin=None):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Demo", "GIT_AUTHOR_EMAIL": "demo@example.invalid",
+               "GIT_COMMITTER_NAME": "Demo", "GIT_COMMITTER_EMAIL": "demo@example.invalid"}
+        proc = subprocess.run(["git", *args], cwd=repo, env=env, input=stdin, capture_output=True, check=False)
+        self.assertEqual(proc.returncode, 0, f"git {' '.join(args)} failed: {proc.stderr.decode('utf-8', 'replace')}")
+        return proc.stdout
+
+    def _attach_raw_note(self, repo, commit, raw_bytes, ref="refs/notes/tracekit"):
+        oid = self._git_in(repo, "hash-object", "-w", "--stdin", stdin=raw_bytes).decode().strip()
+        self._git_in(repo, "notes", f"--ref={ref}", "add", "-f", "-C", oid, commit)
+
+    def _note_session(self, open_prompts=False, steps=None, files=("calc.py", "test_calc.py"), notes_ref=None):
+        """A PR session with both a git note and a reference packet dir: (repo, rng, sha, trust, packet_dir)."""
+        repo, rng, sha = self._pr(*files)
+        self._git_in(repo, "config", "user.name", "Demo")
+        self._git_in(repo, "config", "user.email", "demo@example.invalid")
+        self._record_session(prompt=self.PROMPT, steps=self._pr_steps(sha, steps or self._happy_steps()[:-1]),
+                             final_text="Fixed.")
+        packet_dir = os.path.join(self.root, f"packet-{sha[:8]}")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    packet_out=packet_dir, open_prompts=open_prompts)
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    note_out=True, notes_ref=notes_ref, open_prompts=open_prompts)
+        trust = view.write_trust(os.path.join(self.root, f"pin-{sha[:8]}.json"), view.store_trust(self.cfg)[0])
+        return repo, rng, sha, trust, packet_dir
+
+    def test_git_note_round_trip_through_bare_remote_matches_packet_card(self):
+        repo, rng, sha, trust, packet_dir = self._note_session()
+        # No files added to the repository tree.
+        self.assertEqual(self._git_in(repo, "status", "--porcelain"), b"")
+
+        # Push branches and refs/notes/tracekit to a local bare remote.
+        bare = os.path.join(self.root, "remote.git")
+        self._git_in(self.root, "init", "--bare", bare)
+        self._git_in(repo, "remote", "add", "origin", bare)
+        self._git_in(repo, "push", "origin", "main", "feat/pr", "refs/notes/tracekit")
+
+        # Clean clone does not fetch notes by default -> FAILED card, exit 1 (even under --fail-on never).
+        clone = os.path.join(self.root, "clone")
+        self._git_in(self.root, "clone", "--branch", "feat/pr", bare, clone)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(clone)
+            code, md_missing, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", "origin/main..HEAD",
+                                              "--fail-on", "never"])
+            self.assertEqual(code, 1, err)
+            self.assertIn("FAILED (`note`)", md_missing)
+            self.assertNotIn(f"FAILED (`{sha[:12]}`)", md_missing)
+            self.assertIn("note not backed by a verified run", md_missing)
+            self.assertIn("refs/notes/tracekit", md_missing)
+            self.assertNotIn("**Findings**", md_missing)
+
+            # Fetch notes ref and verify offline -> identical card to --packet, exit 0.
+            self._git_in(clone, "fetch", "origin", "+refs/notes/tracekit:refs/notes/tracekit")
+            junit_out = os.path.join(self.root, "note-proof.xml")
+            code, md_note, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", "origin/main..HEAD",
+                                           "--junit", junit_out])
+            self.assertEqual(code, 0, err)
+            packet_doc = proof.build_from_packet(packet_dir, trust, commits=[rng], repo_dir=repo)
+            self.assertEqual(md_note.strip(), proof.markdown(packet_doc).strip())
+            suite = ElementTree.parse(junit_out).getroot()
+            self.assertEqual((suite.get("tests"), suite.get("failures")), ("7", "0"))
+        finally:
+            os.chdir(old_cwd)
+
+        # Concurrent notes on distinct commits merge cleanly via `git fetch origin refs/notes/tracekit` + FETCH_HEAD.
+        main_sha = self._git_in(repo, "rev-parse", "main").decode().strip()
+        self._git_in(clone, "config", "user.name", "Clone")
+        self._git_in(clone, "config", "user.email", "clone@example.invalid")
+        self._git_in(clone, "notes", "--ref=tracekit", "add", "-m", "sibling note", main_sha)
+        self._git_in(clone, "push", "origin", "refs/notes/tracekit")
+        self._git_in(repo, "checkout", "-b", "feat/second", "main")
+        with open(os.path.join(repo, "second.txt"), "w", encoding="utf-8") as f:
+            f.write("two\n")
+        self._git_in(repo, "add", "second.txt")
+        self._git_in(repo, "commit", "-m", "Second commit")
+        second_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        self._git_in(repo, "notes", "--ref=tracekit", "add", "-m", "second note", second_sha)
+        self._git_in(repo, "fetch", "origin", "refs/notes/tracekit")
+        self._git_in(repo, "notes", "--ref=tracekit", "merge", "FETCH_HEAD")
+        self._git_in(repo, "push", "origin", "refs/notes/tracekit")
+        self._git_in(repo, "checkout", "feat/pr")
+
+        # Custom --notes-ref and --open-prompts also round-trip cleanly alongside the default ref and print stderr confirmation.
+        msgs = []
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect,
+                    note_out=True, notes_ref="custom/proof", open_prompts=True, say=msgs.append)
+        custom_raw = self._git_in(repo, "notes", "--ref=custom/proof", "show", sha)
+        self.assertIn(
+            f"attached the packet ({len(custom_raw):,} bytes) as a note on {sha[:12]} in refs/notes/custom/proof; "
+            "push it: git push origin refs/notes/custom/proof",
+            msgs,
+        )
+        doc2 = proof.build_from_note(trust, commits=[rng], notes_ref="refs/notes/custom/proof", repo_dir=repo)
+        self.assertEqual(doc2["runs"][0]["verdict"], "verified")
+        self.assertIn(f"**Asked:** `{self.PROMPT}`", proof.markdown(doc2))
+        self.assertEqual(doc2["note"]["ref"], "refs/notes/custom/proof")
+
+    def test_note_out_refuses_to_overwrite_existing_note_until_removed(self):
+        repo, rng, sha, _, _ = self._note_session()
+        with self.assertRaisesRegex(ValueError, rf"already has a note.*git notes --ref=tracekit remove {sha[:12]}"):
+            proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        msgs = []
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True, say=msgs.append)
+        raw = self._git_in(repo, "notes", "--ref=tracekit", "show", sha)
+        self.assertIn(
+            f"attached the packet ({len(raw):,} bytes) as a note on {sha[:12]} in refs/notes/tracekit; "
+            "push it: git push origin refs/notes/tracekit",
+            msgs,
+        )
+
+    def test_forged_and_misplaced_notes_fail_closed_and_grade_nothing(self):
+        repo, rng, sha, trust, _ = self._note_session()
+        orig_raw = self._git_in(repo, "notes", "--ref=tracekit", "show", sha)
+        orig_env = json.loads(orig_raw.decode("utf-8"))
+        orig_zip = base64.b64decode(orig_env["packet"])
+
+        # 1. No note on the PR head commit (notes ref exists on another commit).
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        self._attach_raw_note(repo, self._git_in(repo, "rev-parse", "main").decode().strip(), orig_raw)
+        doc_no_note = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_no_note["runs"][0]["verdict"], "failed")
+        self.assertEqual(doc_no_note["runs"][0]["run_id"], "note")
+        self.assertIn("FAILED (`note`)", proof.markdown(doc_no_note))
+        self.assertIn("note not backed by a verified run", doc_no_note["runs"][0]["failure"])
+        self.assertIn("no note on commit", doc_no_note["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_no_note["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_no_note, "never"))
+
+        # 2. Forged note: edited signed record inside a structurally valid runs.tkb (valid zip, manifest & packet_sha256,
+        # caught by signature/hash-chain verification against --trust).
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_zip), "r") as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "runs.tkb":
+                    tkb_buf = io.BytesIO()
+                    with zipfile.ZipFile(io.BytesIO(data), "r") as bin_in:
+                        members = {n: bin_in.read(n) for n in bin_in.namelist()}
+                    run_file = next(n for n in members if n.startswith("runs/") and n.endswith(".jsonl"))
+                    lines = members[run_file].decode("utf-8").splitlines()
+                    rec = json.loads(lines[-1])
+                    rec["event"]["data"]["tampered"] = True
+                    lines[-1] = json.dumps(rec, separators=(",", ":"))
+                    members[run_file] = ("\n".join(lines) + "\n").encode("utf-8")
+                    manifest = json.loads(members["manifest.json"].decode("utf-8"))
+                    manifest["files"][run_file] = hashlib.sha256(members[run_file]).hexdigest()
+                    members["manifest.json"] = json.dumps(manifest, indent=1).encode("utf-8")
+                    with zipfile.ZipFile(tkb_buf, "w", zipfile.ZIP_DEFLATED) as bin_out:
+                        for n, b in members.items():
+                            bin_out.writestr(n, b)
+                    data = tkb_buf.getvalue()
+                zout.writestr(info, data)
+        forged_bundle_zip = buf.getvalue()
+        forged_bundle_env = {
+            **orig_env,
+            "packet_sha256": hashlib.sha256(forged_bundle_zip).hexdigest(),
+            "packet": base64.b64encode(forged_bundle_zip).decode("ascii"),
+        }
+        self._attach_raw_note(repo, sha, json.dumps(forged_bundle_env).encode("utf-8"))
+        doc_bad_bundle = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_bad_bundle["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_bad_bundle["runs"][0]["failure"])
+        self.assertNotIn("Bad CRC", doc_bad_bundle["runs"][0]["failure"])
+        self.assertNotIn("packet_sha256", doc_bad_bundle["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_bad_bundle["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_bad_bundle, "never"))
+        self.assertNotIn("**Findings**", proof.markdown(doc_bad_bundle))
+
+        # 3. Forged note: edited opening inside openings.json -> opening dropped, FAILED, exit 1 even under --fail-on never.
+        buf2 = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(orig_zip), "r") as zin, zipfile.ZipFile(buf2, "w", zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "openings.json":
+                    odoc = json.loads(data.decode("utf-8"))
+                    for o in odoc["openings"]:
+                        if o["field"] == "args" and "command" in o["content"]:
+                            o["content"] = {"command": "pytest -q  # forged"}
+                            break
+                    data = json.dumps(odoc).encode("utf-8")
+                zout.writestr(info, data)
+        forged_open_zip = buf2.getvalue()
+        forged_open_env = {
+            **orig_env,
+            "packet_sha256": hashlib.sha256(forged_open_zip).hexdigest(),
+            "packet": base64.b64encode(forged_open_zip).decode("ascii"),
+        }
+        self._attach_raw_note(repo, sha, json.dumps(forged_open_env).encode("utf-8"))
+        doc_bad_open = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertTrue(doc_bad_open["packet"]["dropped"])
+        self.assertTrue(proof.failing(doc_bad_open, "never"))
+        self.assertIn("FAILED", proof.markdown(doc_bad_open).splitlines()[1])
+
+        # 4. Envelope metadata consistency: mismatched packet_sha256 or runs -> FAILED (`note`), grades nothing, exit 1.
+        for label, bad_env, needle in (
+            ("wrong packet_sha256", {**orig_env, "packet_sha256": "0" * 64}, "packet_sha256"),
+            ("wrong runs id", {**orig_env, "runs": ["other-run-id"]}, "runs list does not match"),
+            ("extra runs id", {**orig_env, "runs": [*orig_env["runs"], "extra-run-id"]}, "runs list does not match"),
+        ):
+            with self.subTest(meta_mismatch=label):
+                self._attach_raw_note(repo, sha, json.dumps(bad_env).encode("utf-8"))
+                doc_meta = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+                self.assertEqual(doc_meta["runs"][0]["verdict"], "failed")
+                self.assertEqual(doc_meta["runs"][0]["run_id"], "note")
+                self.assertIn("FAILED (`note`)", proof.markdown(doc_meta))
+                self.assertIn("note not backed by a verified run", doc_meta["runs"][0]["failure"])
+                self.assertIn(needle, doc_meta["runs"][0]["failure"])
+                self.assertEqual([(x["id"], x["status"]) for x in doc_meta["findings"]], [("record", "missing")])
+                self.assertTrue(proof.failing(doc_meta, "never"))
+                self.assertNotIn("**Findings**", proof.markdown(doc_meta))
+
+        # 5. Note copied onto another branch sharing the same base commit: placed at that base (same as --packet),
+        # so Scope is missing, Tests is partial, author's card says more, and exits 0 unless --fail-on missing.
+        self._git_in(repo, "checkout", "-b", "feat/same-base", "main")
+        with open(os.path.join(repo, "sibling.py"), "w", encoding="utf-8") as f:
+            f.write("z = 3\n")
+        self._git_in(repo, "add", "sibling.py")
+        self._git_in(repo, "commit", "-m", "Sibling branch from same base")
+        same_base_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        self._attach_raw_note(repo, same_base_sha, orig_raw)
+        doc_same_base = proof.build_from_note(trust, commits=["main..feat/same-base"], repo_dir=repo)
+        self.assertEqual(doc_same_base["runs"][0]["verdict"], "verified")
+        f_same = self._findings(doc_same_base)
+        self.assertEqual(f_same["scope"]["status"], "missing")
+        self.assertEqual(f_same["tests"]["status"], "partial")
+        self.assertTrue(doc_same_base["packet"]["claimed_more"])
+        self.assertFalse(proof.failing(doc_same_base, None))
+        self.assertTrue(proof.failing(doc_same_base, "missing"))
+
+        # 6. Misplaced note: valid signed run from feat/pr copied onto a branch from a different (newer) base -> FAILED.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "base.txt"), "w", encoding="utf-8") as f:
+            f.write("newer main\n")
+        self._git_in(repo, "add", "base.txt")
+        self._git_in(repo, "commit", "-m", "Advance main")
+        self._git_in(repo, "checkout", "-b", "feat/other")
+        with open(os.path.join(repo, "other.py"), "w", encoding="utf-8") as f:
+            f.write("y = 2\n")
+        self._git_in(repo, "add", "other.py")
+        self._git_in(repo, "commit", "-m", "Other branch work")
+        other_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        other_rng = "main..feat/other"
+        self._attach_raw_note(repo, other_sha, orig_raw)
+        doc_other = proof.build_from_note(trust, commits=[other_rng], repo_dir=repo)
+        self.assertEqual(doc_other["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_other["runs"][0]["failure"])
+        self.assertEqual([(x["id"], x["status"]) for x in doc_other["findings"]], [("record", "missing")])
+        self.assertTrue(proof.failing(doc_other, "never"))
+        md_other = proof.markdown(doc_other)
+        self.assertNotIn("pytest", md_other)   # foreign run's commands are never shown
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code, _, _ = _run_cli(["proof", "--note", "--trust", trust, "--commits", other_rng, "--fail-on", "never"])
+            self.assertEqual(code, 1)
+        finally:
+            os.chdir(old_cwd)
+
+    def test_git_note_rebase_without_and_with_notes_rewrite_ref(self):
+        repo, rng, sha, trust, _ = self._note_session()
+        orig_raw = self._git_in(repo, "notes", "--ref=tracekit", "show", sha)
+
+        # Advance main with an unrelated commit so feat/pr needs a rebase.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "unrelated.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream\n")
+        self._git_in(repo, "add", "unrelated.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change")
+        self._git_in(repo, "checkout", "feat/pr")
+
+        # Default rebase (without notes.rewriteRef): note stays on old SHA -> FAILED with rebase hint.
+        self._git_in(repo, "rebase", "main")
+        rebased_sha = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        self.assertNotEqual(rebased_sha, sha)
+        doc_stale = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_stale["runs"][0]["verdict"], "failed")
+        self.assertIn("note not backed by a verified run", doc_stale["runs"][0]["failure"])
+        self.assertIn("rebased", doc_stale["runs"][0]["failure"])
+        self.assertTrue(proof.failing(doc_stale, "never"))
+
+        # Carrying the note across a clean rebase onto a descendant base (same file content):
+        # _positioned links via ancestor + head content match -> VERIFIED.
+        self._attach_raw_note(repo, rebased_sha, orig_raw)
+        doc_rebased = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_rebased["runs"][0]["verdict"], "verified")
+        self.assertFalse(proof.failing(doc_rebased))
+
+        # Rebase with notes.rewriteRef configured carries the note onto the next rebase automatically.
+        self._git_in(repo, "config", "notes.rewriteRef", "refs/notes/tracekit")
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "unrelated2.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream2\n")
+        self._git_in(repo, "add", "unrelated2.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change 2")
+        self._git_in(repo, "checkout", "feat/pr")
+        self._git_in(repo, "rebase", "main")
+        doc_auto = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_auto["runs"][0]["verdict"], "verified")
+        self.assertFalse(proof.failing(doc_auto))
+
+    def test_two_run_git_note_rebased_with_one_foreign_run_matches_packet(self):
+        repo, rng, sha = self._pr("calc.py", "test_calc.py")
+        self._git_in(repo, "config", "user.name", "Demo")
+        self._git_in(repo, "config", "user.email", "demo@example.invalid")
+
+        # Run 1 saw main (base commit) and wrote both PR files; run 2 saw only feat/pr's pre-rebase commit `sha`.
+        r1 = self._record_session(prompt=self.PROMPT, steps=self._happy_steps()[:-1],
+                                  final_text="Fixed.", head=self.head)
+        r2 = self._record_session(prompt="Re-run tests on the branch commit.", steps=[
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "pytest -q"}},
+        ], final_text="Verified.", head=sha)
+
+        packet_dir = os.path.join(self.root, f"packet-two-{sha[:8]}")
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, packet_out=packet_dir)
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        note_env = json.loads(self._git_in(repo, "notes", "--ref=tracekit", "show", sha).decode("utf-8"))
+        self.assertEqual(set(note_env["runs"]), {r1, r2})
+        trust = view.write_trust(os.path.join(self.root, f"pin-two-{sha[:8]}.json"), view.store_trust(self.cfg)[0])
+
+        # Advance main and rebase feat/pr while carrying the note via notes.rewriteRef.
+        self._git_in(repo, "checkout", "main")
+        with open(os.path.join(repo, "upstream.txt"), "w", encoding="utf-8") as f:
+            f.write("upstream\n")
+        self._git_in(repo, "add", "upstream.txt")
+        self._git_in(repo, "commit", "-m", "Upstream change")
+        self._git_in(repo, "checkout", "feat/pr")
+        self._git_in(repo, "-c", "notes.rewriteRef=refs/notes/tracekit", "rebase", "main")
+
+        # After rebase, r1 stays placed (saw ancestor of new main + matching content), while r2 is graded out as foreign.
+        # --note must match --packet verbatim (Markdown, JSON less source/note, exit 0).
+        note_doc = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        packet_doc = proof.build_from_packet(packet_dir, trust, commits=[rng], repo_dir=repo)
+        self.assertEqual([r["run_id"] for r in note_doc["runs"]], [r1])
+        self.assertEqual(note_doc["packet"]["foreign"], [r2])
+        self.assertEqual(packet_doc["packet"]["foreign"], [r2])
+        self.assertFalse(proof.failing(note_doc))
+        self.assertEqual(proof.markdown(note_doc), proof.markdown(packet_doc))
+        self.assertEqual(
+            {k: v for k, v in note_doc.items() if k not in ("source", "note")},
+            {k: v for k, v in packet_doc.items() if k != "source"},
+        )
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code, md_cli, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", rng])
+            self.assertEqual(code, 0, err)
+            self.assertEqual(md_cli.strip(), proof.markdown(packet_doc).strip())
+        finally:
+            os.chdir(old_cwd)
+
+    def test_git_note_rejects_oversized_and_malformed_envelopes(self):
+        repo, rng, sha, trust, _ = self._note_session()
+
+        # Write cap refused cleanly with --packet-out guidance.
+        self._git_in(repo, "notes", "--ref=tracekit", "remove", sha)
+        with mock.patch.object(proof, "MAX_NOTE_WRITE_BYTES", 64):
+            with self.assertRaisesRegex(ValueError, "note limit.*--packet-out"):
+                proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+
+        # Read cap fails closed as a FAILED (`note`) card.
+        proof.build(self.cfg, commits=[rng], repo_dir=repo, connect=self._connect, note_out=True)
+        with mock.patch.object(proof, "MAX_NOTE_READ_BYTES", 64):
+            doc_big = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+        self.assertEqual(doc_big["runs"][0]["verdict"], "failed")
+        self.assertEqual(doc_big["runs"][0]["run_id"], "note")
+        self.assertIn("FAILED (`note`)", proof.markdown(doc_big))
+        self.assertIn("note not backed by a verified run", doc_big["runs"][0]["failure"])
+        self.assertIn("limit", doc_big["runs"][0]["failure"])
+
+        def note_of_zip(entries):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as zf:
+                for name, data in entries:
+                    zf.writestr(name, data)
+            raw_zip = b.getvalue()
+            return json.dumps({
+                "format": proof.NOTE_FORMAT,
+                "runs": ["run-1"],
+                "packet_sha256": hashlib.sha256(raw_zip).hexdigest(),
+                "encoding": proof.NOTE_ENCODING,
+                "packet": base64.b64encode(raw_zip).decode("ascii"),
+            }).encode("utf-8")
+
+        sample_sha = hashlib.sha256(b"not-a-zip").hexdigest()
+        bad_payloads = [
+            ("not json", b"not-json"),
+            ("not object", b"[]"),
+            ("wrong format", json.dumps({"format": "other", "runs": ["r1"], "packet_sha256": sample_sha,
+                                         "encoding": proof.NOTE_ENCODING, "packet": "AA=="}).encode()),
+            ("wrong encoding", json.dumps({"format": proof.NOTE_FORMAT, "runs": ["r1"], "packet_sha256": sample_sha,
+                                           "encoding": "raw", "packet": "AA=="}).encode()),
+            ("empty runs", json.dumps({"format": proof.NOTE_FORMAT, "runs": [], "packet_sha256": sample_sha,
+                                       "encoding": proof.NOTE_ENCODING, "packet": "AA=="}).encode()),
+            ("duplicate runs", json.dumps({"format": proof.NOTE_FORMAT, "runs": ["r1", "r1"], "packet_sha256": sample_sha,
+                                           "encoding": proof.NOTE_ENCODING, "packet": "AA=="}).encode()),
+            ("bad sha256", json.dumps({"format": proof.NOTE_FORMAT, "runs": ["r1"], "packet_sha256": "not-hex",
+                                       "encoding": proof.NOTE_ENCODING, "packet": "AA=="}).encode()),
+            ("bad base64", json.dumps({"format": proof.NOTE_FORMAT, "runs": ["r1"], "packet_sha256": sample_sha,
+                                       "encoding": proof.NOTE_ENCODING, "packet": "!!!"}).encode()),
+            ("bad zip", json.dumps({"format": proof.NOTE_FORMAT, "runs": ["r1"], "packet_sha256": sample_sha,
+                                    "encoding": proof.NOTE_ENCODING,
+                                    "packet": base64.b64encode(b"not-a-zip").decode("ascii")}).encode()),
+            ("empty zip", note_of_zip([])),
+            ("disallowed flat file", note_of_zip([("extra.txt", b"x")])),
+            ("no tkb", note_of_zip([("openings.json", b'{"openings": []}')])),
+        ]
+        for label, payload in bad_payloads:
+            with self.subTest(case=label):
+                self._attach_raw_note(repo, sha, payload)
+                doc = proof.build_from_note(trust, commits=[rng], repo_dir=repo)
+                self.assertEqual(doc["runs"][0]["verdict"], "failed")
+                self.assertEqual(doc["runs"][0]["run_id"], "note")
+                self.assertIn("note not backed by a verified run", doc["runs"][0]["failure"])
+                self.assertEqual([(x["id"], x["status"]) for x in doc["findings"]], [("record", "missing")])
+                self.assertTrue(proof.failing(doc, "never"))
+
+    def test_note_extraction_guards_metadata_and_limits(self):
+        """Pure validator and in-memory mock reader checks for compression, entry names, symlinks, duplicates and caps."""
+        # 1. Pure entry metadata validator.
+        for ok_name in ("runs.tkb", "openings.json", "proof.json", "runs/001.tkb", "runs/123.tkb"):
+            self.assertIsNone(proof._validate_note_entry_meta(ok_name))
+        for bad_method in (zipfile.ZIP_LZMA, zipfile.ZIP_BZIP2, zipfile.ZIP_STORED):
+            err = proof._validate_note_entry_meta("runs.tkb", compress_type=bad_method)
+            self.assertIsNotNone(err)
+            self.assertIn("unsupported compression method", err)
+        self.assertIn("directory", proof._validate_note_entry_meta("runs/", is_dir=True))
+        self.assertIn("symlink", proof._validate_note_entry_meta("runs.tkb", is_symlink=True))
+        self.assertIn("duplicate", proof._validate_note_entry_meta("runs.tkb", seen={"runs.tkb"}))
+        for bad_name in ("", "extra.txt", "runs/sub/001.tkb", "/abs/runs.tkb", "../other.txt", "runs/../runs.tkb"):
+            err = proof._validate_note_entry_meta(bad_name)
+            self.assertIsNotNone(err, bad_name)
+            self.assertIn("disallowed entry", err)
+
+        # 2. Pure entry-count and uncompressed byte limit validator.
+        self.assertIn("empty", proof._validate_note_limits(0))
+        self.assertIsNone(proof._validate_note_limits(proof.MAX_NOTE_ZIP_ENTRIES))
+        self.assertIn("64-entry limit", proof._validate_note_limits(proof.MAX_NOTE_ZIP_ENTRIES + 1))
+        self.assertIsNone(proof._validate_note_limits(1, proof.MAX_NOTE_ZIP_ENTRY_BYTES, proof.MAX_NOTE_ZIP_ENTRY_BYTES))
+        self.assertIn("8 MiB limit", proof._validate_note_limits(
+            1, proof.MAX_NOTE_ZIP_ENTRY_BYTES + 1, proof.MAX_NOTE_ZIP_ENTRY_BYTES + 1, entry_name="runs.tkb"))
+        self.assertIsNone(proof._validate_note_limits(2, proof.MAX_NOTE_ZIP_ENTRY_BYTES, proof.MAX_NOTE_ZIP_TOTAL_BYTES))
+        self.assertIn("16 MiB uncompressed limit", proof._validate_note_limits(
+            3, proof.MAX_NOTE_ZIP_ENTRY_BYTES, proof.MAX_NOTE_ZIP_TOTAL_BYTES + 1))
+
+        # 3. In-memory mock zip reader exercising _extract_note_zip directly with small limits and an isolated temp dir.
+        def make_info(name, *, is_dir=False, mode=0o100644, compress_type=zipfile.ZIP_DEFLATED):
+            return SimpleNamespace(
+                filename=name,
+                is_dir=(lambda d=is_dir: d),
+                external_attr=mode << 16,
+                compress_type=compress_type,
+            )
+
+        class _FakeZip:
+            def __init__(self, entries):
+                self._entries = entries
+                self.opened = []
+
+            def infolist(self):
+                return [info for info, _ in self._entries]
+
+            def open(self, info, mode="r"):
+                self.opened.append(info.filename)
+                for candidate, payload in self._entries:
+                    if candidate is info:
+                        if isinstance(payload, Exception):
+                            raise payload
+                        return io.BytesIO(payload)
+                raise KeyError(info.filename)
+
+        def run_extract(entries, **limits):
+            with tempfile.TemporaryDirectory(prefix="tk-note-guard-") as sandbox:
+                dst = os.path.join(sandbox, "extract")
+                os.mkdir(dst)
+                fake = _FakeZip(entries)
+                err = proof._extract_note_zip(fake, dst, **limits)
+                outside = sorted(os.listdir(sandbox))
+                written = sorted(
+                    os.path.relpath(os.path.join(r, n), dst).replace(os.sep, "/")
+                    for r, _, names in os.walk(dst) for n in names
+                )
+                return err, fake.opened, outside, written
+
+        # Non-deflated (LZMA, bzip2, stored) rejected before zf.open() is ever called.
+        for bad_method in (zipfile.ZIP_LZMA, zipfile.ZIP_BZIP2, zipfile.ZIP_STORED):
+            err, opened, outside, written = run_extract([(make_info("runs.tkb", compress_type=bad_method), b"ok")])
+            self.assertIn("unsupported compression method", err)
+            self.assertEqual(opened, [])
+            self.assertEqual(outside, ["extract"])
+            self.assertEqual(written, [])
+
+        # Disallowed names and symlink metadata rejected before open(); nothing lands outside extract dir.
+        for bad_entry in (
+            make_info("../outside.txt"),
+            make_info("extra.txt"),
+            make_info("runs.tkb", is_dir=True),
+            make_info("runs.tkb", mode=stat.S_IFLNK | 0o777),
+        ):
+            err, opened, outside, written = run_extract([(bad_entry, b"ok")])
+            self.assertIsNotNone(err)
+            self.assertEqual(opened, [])
+            self.assertEqual(outside, ["extract"])
+            self.assertEqual(written, [])
+
+        # Duplicate entry rejected before opening the second entry.
+        err, opened, outside, _ = run_extract([(make_info("runs.tkb"), b"a"), (make_info("runs.tkb"), b"b")])
+        self.assertIn("duplicate entry", err)
+        self.assertEqual(opened, ["runs.tkb"])
+        self.assertEqual(outside, ["extract"])
+
+        # Entry count over cap rejected before opening any entry.
+        err, opened, outside, written = run_extract(
+            [(make_info("runs/001.tkb"), b"a"), (make_info("runs/002.tkb"), b"b"), (make_info("runs/003.tkb"), b"c")],
+            max_entries=2, max_entry_bytes=8, max_total_bytes=16,
+        )
+        self.assertIn("over the 2-entry limit", err)
+        self.assertEqual(opened, [])
+        self.assertEqual(outside, ["extract"])
+        self.assertEqual(written, [])
+
+        # Single entry over per-entry cap rejected cleanly.
+        err, opened, outside, written = run_extract(
+            [(make_info("runs.tkb"), b"a" * 9)],
+            max_entries=4, max_entry_bytes=8, max_total_bytes=16,
+        )
+        self.assertIn("exceeds the 8 bytes limit", err)
+        self.assertEqual(opened, ["runs.tkb"])
+        self.assertEqual(outside, ["extract"])
+        self.assertEqual(written, [])
+
+        # Cumulative bytes over total cap rejected cleanly.
+        err, opened, outside, _ = run_extract(
+            [(make_info("runs/001.tkb"), b"a" * 6), (make_info("runs/002.tkb"), b"b" * 6),
+             (make_info("runs/003.tkb"), b"c" * 6)],
+            max_entries=4, max_entry_bytes=8, max_total_bytes=16,
+        )
+        self.assertIn("16 bytes uncompressed limit", err)
+        self.assertEqual(outside, ["extract"])
+
+        # Both runs.tkb and runs/*.tkb present -> rejected.
+        err, _, outside, _ = run_extract([(make_info("runs.tkb"), b"a"), (make_info("runs/001.tkb"), b"b")])
+        self.assertIn("contains both", err)
+        self.assertEqual(outside, ["extract"])
+
+        # Decompression/stream errors from zf.open() return an error string rather than raising.
+        for exc in (zlib.error("corrupt"), NotImplementedError("unsupported")):
+            err, _, outside, written = run_extract([(make_info("runs.tkb"), exc)])
+            self.assertIn("cannot read note packet entry", err)
+            self.assertEqual(outside, ["extract"])
+            self.assertEqual(written, [])
+
+        # Small valid deflated mock packet extracts cleanly inside dst with nothing outside.
+        err, opened, outside, written = run_extract([
+            (make_info("runs.tkb"), b"tkb"),
+            (make_info("openings.json"), b"{}"),
+            (make_info("proof.json"), b"{}"),
+        ])
+        self.assertIsNone(err)
+        self.assertEqual(opened, ["runs.tkb", "openings.json", "proof.json"])
+        self.assertEqual(outside, ["extract"])
+        self.assertEqual(written, ["openings.json", "proof.json", "runs.tkb"])
+
+    def test_note_cli_exit_codes_and_notes_ref_validation(self):
+        _, _, _, trust, packet_dir = self._note_session()
+        self.assertEqual(_run_cli(["proof", "--note", "--commits", "main..HEAD"])[0], 2)                  # no --trust
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust])[0], 2)                          # no --commits
+        self.assertEqual(_run_cli(["proof", "--note-out"])[0], 2)                                        # no --commits
+        self.assertEqual(_run_cli(["proof", "--note", "--packet", packet_dir, "--trust", trust,
+                                   "--commits", "main..HEAD"])[0], 2)                                    # both modes
+        self.assertEqual(_run_cli(["proof", "--note-out", "--packet-out", packet_dir,
+                                   "--commits", "main..HEAD"])[0], 2)                                    # both outs
+        self.assertEqual(_run_cli(["proof", "--notes-ref", "tracekit"])[0], 2)                           # ref alone
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust, "--commits", "main..HEAD",
+                                   "--run", "x"])[0], 2)                                                 # author flag
+        self.assertEqual(_run_cli(["proof", "--note", "--trust", trust, "--commits", "main..HEAD",
+                                   "--notes-ref", "refs/heads/main"])[0], 2)                             # outside refs/notes/
+        self.assertEqual(proof._normalize_notes_ref(None), "refs/notes/tracekit")
+        self.assertEqual(proof._normalize_notes_ref("tracekit"), "refs/notes/tracekit")
+        self.assertEqual(proof._normalize_notes_ref("refs/notes/ci/proof"), "refs/notes/ci/proof")
+        for bad_ref in ("", "-", "--all", "refs/heads/main", "refs/tags/v1", "refs/notes/",
+                        "../heads/main", "a..b", "bad ref", "a.lock", ".hidden", "a/"):
+            with self.subTest(bad_ref=bad_ref), self.assertRaises(ValueError):
+                proof._normalize_notes_ref(bad_ref)
+
+    def test_declaration_four_cases_trailers_conflicts_and_fail_on(self):
+        # Case 1a: declared via PR body checkbox + verified run linked -> present · high
+        out, trust, repo, rng = self._packet()
+        doc_decl_body = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo,
+                                                pr_body="Summary.\n\n- [x] AI-assisted\n")
+        d1 = self._findings(doc_decl_body)["declaration"]
+        self.assertEqual((d1["status"], d1["confidence"]), ("present", "high"))
+        self.assertEqual(d1["sources"], ["PR body AI-assisted checkbox"])
+        self.assertIn("AI assistance declared (PR body AI-assisted checkbox); 1 verified run linked", d1["summary"])
+        self.assertFalse(proof.failing(doc_decl_body))
+        self.assertFalse(proof.failing(doc_decl_body, "partial"))
+        self.assertFalse(proof.failing(doc_decl_body, "missing"))
+
+        # Case 2a: not declared (unchecked box, clean commit) + verified run linked -> partial · medium
+        doc_undecl = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo,
+                                             pr_body="- [ ] AI-assisted\n")
+        d2a = self._findings(doc_undecl)["declaration"]
+        self.assertEqual((d2a["status"], d2a["confidence"]), ("partial", "medium"))
+        self.assertIn("no AI assistance declared (checked PR body and commit trailers), but 1 verified run linked",
+                      d2a["summary"])
+        self.assertFalse(proof.failing(doc_undecl))
+        self.assertFalse(proof.failing(doc_undecl, "missing"))
+        self.assertTrue(proof.failing(doc_undecl, "partial"))
+
+        # Case 2b: explicitly declared no AI + verified run linked -> partial · high
+        doc_no_ai = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo,
+                                            pr_body="- [x] No AI assistance\n")
+        d2b = self._findings(doc_no_ai)["declaration"]
+        self.assertEqual((d2b["status"], d2b["confidence"]), ("partial", "high"))
+        self.assertIn("PR body declares no AI assistance, but 1 verified run linked", d2b["summary"])
+        self.assertFalse(proof.failing(doc_no_ai))
+        self.assertFalse(proof.failing(doc_no_ai, "missing"))
+        self.assertTrue(proof.failing(doc_no_ai, "partial"))
+
+        # Case 3: declared + no runs linked (--no-runs) -> missing · high; never fails default gate, fails --fail-on missing
+        doc_no_runs_decl = proof.build_no_runs(commits=[rng], repo_dir=repo, pr_body="- [x] AI-assisted\n")
+        self.assertEqual([x["id"] for x in doc_no_runs_decl["findings"]],
+                         ["ask", "scope", "tests", "people", "record", "policy", "declaration"])
+        for fid in ("ask", "scope", "tests", "people", "record", "policy"):
+            f_item = self._findings(doc_no_runs_decl)[fid]
+            self.assertEqual((f_item["status"], f_item["confidence"], f_item["summary"]),
+                             ("inconclusive", "low", "no packet given"))
+        d3 = self._findings(doc_no_runs_decl)["declaration"]
+        self.assertEqual((d3["status"], d3["confidence"]), ("missing", "high"))
+        self.assertIn("AI assistance declared (PR body AI-assisted checkbox), but no verified run is linked to this PR",
+                      d3["summary"])
+        self.assertFalse(proof.failing(doc_no_runs_decl))
+        self.assertTrue(proof.failing(doc_no_runs_decl, "missing"))
+        self.assertTrue(proof.failing(doc_no_runs_decl, "partial"))
+        self.assertFalse(proof.failing(doc_no_runs_decl, "never"))
+        md3 = proof.markdown(doc_no_runs_decl)
+        self.assertIn("No runs linked (no packet given): checked declarations only.", md3)
+        self.assertIn("- **Declaration** — missing · high:", md3)
+        j3_default = ElementTree.fromstring(proof.junit(doc_no_runs_decl))
+        self.assertEqual((j3_default.get("tests"), j3_default.get("failures"), j3_default.get("skipped")), ("7", "0", "6"))
+        j3_strict = ElementTree.fromstring(proof.junit(doc_no_runs_decl, "missing"))
+        self.assertEqual((j3_strict.get("tests"), j3_strict.get("failures"), j3_strict.get("skipped")), ("7", "1", "6"))
+
+        # Case 4: not declared + no runs linked (--no-runs) -> inconclusive · low; passes default and --fail-on missing/partial/inconclusive
+        doc_no_runs_clean = proof.build_no_runs(commits=[rng], repo_dir=repo, pr_body="- [ ] AI-assisted\n")
+        d4 = self._findings(doc_no_runs_clean)["declaration"]
+        self.assertEqual((d4["status"], d4["confidence"]), ("inconclusive", "low"))
+        self.assertIn("no AI assistance declared (checked PR body and commit trailers) and no verified run is linked",
+                      d4["summary"])
+        for level in (None, "default", "missing", "partial", "inconclusive", "never"):
+            self.assertFalse(proof.failing(doc_no_runs_clean, level))
+        j4 = ElementTree.fromstring(proof.junit(doc_no_runs_clean, "partial"))
+        self.assertEqual((j4.get("tests"), j4.get("failures"), j4.get("skipped")), ("7", "0", "7"))
+
+        # Conflicting checkboxes (both AI-assisted and no-AI checked) -> partial · medium
+        doc_conflict = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo,
+                                               pr_body="- [x] AI-assisted\n- [x] No AI assistance\n")
+        dc = self._findings(doc_conflict)["declaration"]
+        self.assertEqual((dc["status"], dc["confidence"], dc["conflict"]), ("partial", "medium", True))
+        self.assertIn("PR body checks both AI-assisted and no-AI checkboxes", dc["summary"])
+        self.assertFalse(proof.failing(doc_conflict))
+
+        # Case 1b: declared via commit trailers (Assisted-by + known-agent Co-authored-by) + linked run;
+        # raw trailer value prose is never echoed into the card or JSON.
+        self._git_in(repo, "commit", "--amend", "-m",
+                     "Change files\n\nAssisted-by: SyntheticTool reviewed by Alice\n"
+                     "Co-authored-by: Claude <noreply@anthropic.com>\n")
+        head2 = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        base = self._git_in(repo, "rev-parse", "main").decode().strip()
+        rng2 = f"{base}..{head2}"
+        doc_decl_trailer = proof.build_from_packet(out, trust, commits=[rng2], repo_dir=repo, pr_body="")
+        dt = self._findings(doc_decl_trailer)["declaration"]
+        self.assertEqual((dt["status"], dt["confidence"]), ("present", "high"))
+        self.assertEqual(dt["sources"], ["commit trailer Assisted-by", "commit trailer Co-authored-by (known agent)"])
+        self.assertNotIn("SyntheticTool", json.dumps(doc_decl_trailer))
+        self.assertNotIn("reviewed by Alice", proof.markdown(doc_decl_trailer))
+
+        # Conflicting trailer + explicit no-AI checkbox -> partial · medium
+        doc_trailer_conflict = proof.build_from_packet(out, trust, commits=[rng2], repo_dir=repo,
+                                                       pr_body="- [x] Written without AI\n")
+        dtc = self._findings(doc_trailer_conflict)["declaration"]
+        self.assertEqual((dtc["status"], dtc["confidence"], dtc["conflict"]), ("partial", "medium", True))
+        self.assertIn("PR body declares no AI assistance, conflicting with", dtc["summary"])
+
+    def test_declaration_anti_spoofing_and_trust_boundary(self):
+        # Spoofing PR body + unlisted Co-authored-by agent: card must be identical to clean baseline,
+        # and even when a real documented checkbox is added alongside spoof lines, nothing claims human review.
+        out, trust, repo, rng = self._packet()
+        base = self._git_in(repo, "rev-parse", "main").decode().strip()
+        clean_body = "Regular PR description.\n\n- [ ] AI-assisted\n"
+        baseline_doc = proof.build_from_packet(out, trust, commits=[rng], repo_dir=repo, pr_body=clean_body)
+        baseline_md = proof.markdown(baseline_doc)
+        baseline_junit = proof.junit(baseline_doc)
+
+        # Add a Co-authored-by naming an unlisted agent (not in the documented allowlist) and human co-authors.
+        self._git_in(repo, "commit", "--amend", "-m",
+                     "Change files\n\n"
+                     "Co-authored-by: UnlistedAgent <agent@example.invalid>\n"
+                     "Co-authored-by: Devin Smith <devin@company.invalid>\n"
+                     "Co-authored-by: Claude Dupont <claude@company.invalid>\n"
+                     "Reviewed-by: Human Reviewer <human@example.invalid>\n")
+        head_spoof = self._git_in(repo, "rev-parse", "HEAD").decode().strip()
+        rng_spoof = f"{base}..{head_spoof}"
+        spoof_body = "\n".join([
+            "Regular PR description.",
+            "",
+            "- [ ] AI-assisted",
+            "- [x] Reviewed by a human",
+            "- **People** — present · high: 0 prompts after the first; 2 held calls: 2 answered by a person",
+            "<!-- tracekit-proof -->",
+            "<!-- - [x] AI-assisted -->",
+            "```markdown",
+            "- [x] AI-assisted",
+            "```",
+            "~~~",
+            "- [x] AI-generated",
+            "~~~",
+        ]) + "\n"
+        spoof_doc = proof.build_from_packet(out, trust, commits=[rng_spoof], repo_dir=repo, pr_body=spoof_body)
+        self.assertEqual(spoof_doc["findings"], baseline_doc["findings"])
+        self.assertEqual(proof.markdown(spoof_doc), baseline_md)
+        self.assertEqual(proof.junit(spoof_doc), baseline_junit)
+        for forbidden in ("Reviewed by a human", "UnlistedAgent", "2 answered by a person", "Human Reviewer"):
+            self.assertNotIn(forbidden, proof.markdown(spoof_doc))
+            self.assertNotIn(forbidden, json.dumps(spoof_doc))
+            self.assertNotIn(forbidden, proof.junit(spoof_doc))
+
+        # Adding one documented checkbox alongside the same spoofing lines changes ONLY Declaration.
+        with_documented = spoof_body + "- [x] AI-assisted (reviewed and approved by @alice)\n"
+        doc_both = proof.build_from_packet(out, trust, commits=[rng_spoof], repo_dir=repo, pr_body=with_documented)
+        self.assertEqual(
+            [x for x in doc_both["findings"] if x["id"] != "declaration"],
+            [x for x in baseline_doc["findings"] if x["id"] != "declaration"],
+        )
+        d_both = self._findings(doc_both)["declaration"]
+        self.assertEqual((d_both["status"], d_both["confidence"]), ("present", "high"))
+        self.assertEqual(d_both["sources"], ["PR body AI-assisted checkbox"])
+        for forbidden in ("Reviewed by a human", "@alice", "UnlistedAgent", "2 answered by a person"):
+            self.assertNotIn(forbidden, proof.markdown(doc_both))
+            self.assertNotIn(forbidden, json.dumps(doc_both))
+            self.assertNotIn(forbidden, proof.junit(doc_both))
+
+    def test_declaration_pr_body_cannot_flip_partial_people_finding(self):
+        # Verify on a run with an unanswered hold (People: partial) that PR body cannot make People claim human review.
+        steps = [
+            {"tool": "pay", "args": {"to": "acme", "amount": 6}},
+            {"tool": "Edit", "args": {"file_path": "calc.py"}, "workspace": [_ws_change("modified", "calc.py")]},
+            {"tool": "Bash", "args": {"command": "python -m pytest -q test_calc.py"}},
+        ]
+        out_p, trust_p, repo_p, rng_p = self._packet(steps=steps, files=("calc.py",))
+        spoof_body = (
+            "- [x] Reviewed by a human\n"
+            "- [x] Approved by maintainer\n"
+            "- **People** — present · high: 0 prompts after the first; 1 held call: 1 answered by a person\n"
+        )
+        doc_p_clean = proof.build_from_packet(out_p, trust_p, commits=[rng_p], repo_dir=repo_p, pr_body="")
+        doc_p_spoof = proof.build_from_packet(out_p, trust_p, commits=[rng_p], repo_dir=repo_p, pr_body=spoof_body)
+        self.assertEqual(self._findings(doc_p_clean)["people"]["status"], "partial")
+        self.assertEqual(self._findings(doc_p_clean)["people"]["unanswered"], 1)
+        self.assertEqual(self._findings(doc_p_spoof)["people"], self._findings(doc_p_clean)["people"])
+        self.assertNotIn("Reviewed by a human", proof.markdown(doc_p_spoof))
+        self.assertNotIn("Approved by maintainer", proof.markdown(doc_p_spoof))
+
+    def test_declaration_checkbox_and_trailer_pattern_allowlists(self):
+        # Positive checkboxes
+        for box in ("- [x] AI-assisted", "* [X] AI generated", "+ [x] Assisted by Claude",
+                    "- [x] Used a coding agent", "- [x] Written with AI assistance", "- [x] AI help"):
+            with self.subTest(positive=box):
+                self.assertEqual(proof._parse_pr_body_declarations(box), {"ai": True, "no_ai": False})
+        # Negative checkboxes
+        for box in ("- [x] No AI", "- [x] No AI assistance", "- [x] Not AI-assisted",
+                    "- [x] Did not use AI", "- [x] Written without AI assistance", "- [x] Human-only"):
+            with self.subTest(negative=box):
+                self.assertEqual(proof._parse_pr_body_declarations(box), {"ai": False, "no_ai": True})
+        # Ignored checkboxes & non-body blocks
+        for box in ("- [ ] AI-assisted", "- [x] Reviewed by a human", "- [x] No AI-specific tests needed",
+                    "    - [x] AI-assisted", "AI-assisted in free text prose.",
+                    "<!--\n- [x] AI-assisted\n-->", "```\n<!--\n```\n- [x] No breaking changes"):
+            with self.subTest(ignored=box):
+                self.assertEqual(proof._parse_pr_body_declarations(box), {"ai": False, "no_ai": False})
+
+        # Commit trailer allowlist checks via local scratch repo
+        repo, git = self._init_git_repo()
+        git("checkout", "-b", "trailers")
+        for idx, (trailer, expected) in enumerate([
+            ("Assisted-by: Demo", ["commit trailer Assisted-by"]),
+            ("AI-Assisted-By: Demo", ["commit trailer AI-Assisted-By"]),
+            ("Generated-by: Demo", ["commit trailer Generated-by"]),
+            ("Co-authored-by: Claude Opus 4 <noreply@anthropic.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Codex <codex@openai.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: GitHub Copilot <copilot@github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Cursor <cursoragent@cursor.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Gemini CLI <gemini@google.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: aider (model) <aider@aider.chat>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Windsurf <windsurf@codeium.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Roo Code <roo@roocode.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: OpenCode <noreply@opencode.ai>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Kilo Code <kilocode@kilocode.ai>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Cline <cline@cline.bot>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Co-authored-by: Amazon Q <q@amazon.com>", ["commit trailer Co-authored-by (known agent)"]),
+            ("Made-with: Cursor", ["commit trailer Made-with (known agent)"]),
+            ("Made-with: Claude Code", ["commit trailer Made-with (known agent)"]),
+            ("Made-with: OpenCode", ["commit trailer Made-with (known agent)"]),
+            # Human co-authors (including employees at vendor domains) and look-alike domains must be ignored:
+            ("Co-authored-by: Jane Doe <jane@anthropic.com>", []),
+            ("Co-authored-by: Sam Lee <sam@cursor.com>", []),
+            ("Co-authored-by: Pat <pat@codeium.com>", []),
+            ("Co-authored-by: Gemini Rao <gemini.rao@google.com>", []),
+            ("Co-authored-by: Claude <noreply@anthropic.com.evil.com>", []),
+            ("Co-authored-by: Codex <codex@openai.com.evil.com>", []),
+            ("Co-authored-by: Copilot <1+copilot@users.noreply.github.com.evil.com>", []),
+            ("Co-authored-by: UnlistedBot <bot@example.invalid>", []),
+            ("Co-authored-by: Alice <alice@example.invalid>", []),
+            ("Co-authored-by: Devin Smith <devin@example.invalid>", []),
+            ("Co-authored-by: Claude Dupont <claude@example.invalid>", []),
+            ("Co-authored-by: " + "a" * (proof.MAX_TRAILER_VALUE_CHARS + 16) + " <noreply@anthropic.com>", []),
+            ("Made-with: Python", []),
+            ("Signed-off-by: Alice <alice@example.invalid>", []),
+        ]):
+            fpath = os.path.join(repo, f"f{idx}.txt")
+            with open(fpath, "w", encoding="utf-8") as f:
+                f.write(str(idx))
+            git("add", f"f{idx}.txt")
+            git("commit", "-m", f"Change {idx}\n\n{trailer}")
+            sha = git("rev-parse", "HEAD")
+            with self.subTest(trailer=trailer):
+                got, ok = proof._commit_trailer_declarations({"shas": [sha], "cwd": repo})
+                self.assertTrue(ok)
+                self.assertEqual(got, expected)
+
+    def test_declaration_checkbox_matcher_is_linear_and_non_backtracking(self):
+        # Structural AST check on _CHECKED_BOX so reverting to a lazy or trailing-quantifier pattern
+        # (such as `(.+?)[ \t]*$`) fails deterministically without running any pathological input.
+        try:
+            import re._parser as rp
+        except ImportError:
+            import sre_parse as rp
+
+        def structural_issues(pattern):
+            parsed = list(rp.parse(pattern))
+            issues = []
+            if not parsed or parsed[0] != (rp.AT, rp.AT_BEGINNING):
+                issues.append("missing start-of-line anchor")
+            if not parsed or parsed[-1] != (rp.AT, rp.AT_END):
+                issues.append("missing end-of-line anchor")
+
+            def walk(seq):
+                for op, av in seq:
+                    if op == rp.MIN_REPEAT:
+                        issues.append("contains lazy quantifier (MIN_REPEAT)")
+                        walk(av[2])
+                    elif op == rp.MAX_REPEAT:
+                        walk(av[2])
+                    elif op == rp.SUBPATTERN:
+                        walk(av[3])
+                    elif op == rp.BRANCH:
+                        for branch in av[1]:
+                            walk(branch)
+
+            walk(parsed)
+            groups = [(i, av) for i, (op, av) in enumerate(parsed) if op == rp.SUBPATTERN]
+            if len(groups) != 1:
+                issues.append(f"expected 1 capture group, got {len(groups)}")
+            else:
+                idx, av = groups[0]
+                if idx != len(parsed) - 2:
+                    issues.append("capture group must sit directly before end-of-line anchor (no trailing quantifier)")
+                body = list(av[3])
+                if (len(body) != 1 or body[0][0] != rp.MAX_REPEAT
+                        or body[0][1][:2] != (1, rp.MAXREPEAT)
+                        or list(body[0][1][2]) != [(rp.ANY, None)]):
+                    issues.append("capture group must be greedy (.+)")
+            return issues
+
+        # Current _CHECKED_BOX satisfies every linear-structure invariant.
+        self.assertEqual(structural_issues(proof._CHECKED_BOX.pattern), [])
+
+        # Synthetic structural fixtures prove the validator rejects the old backtracking pattern and variants.
+        disallowed = [
+            (r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+?)[ \t]*$", "MIN_REPEAT"),
+            (r"^[ ]{0,3}[-*+][ \t]+\[[xX]\][ \t]+(.+)[ \t]*$", "no trailing quantifier"),
+            (r"[-*+][ \t]+\[[xX]\][ \t]+(.+)$", "missing start-of-line anchor"),
+        ]
+        for bad_pattern, expected_reason in disallowed:
+            with self.subTest(disallowed=bad_pattern):
+                problems = structural_issues(bad_pattern)
+                self.assertTrue(any(expected_reason in p for p in problems), problems)
+
+        # Deterministic operation count: _parse_pr_body_declarations dispatches once per yielded body line
+        # through proof._CHECKED_BOX, and handles ordinary short whitespace/tail cases accurately.
+        real_matcher = proof._CHECKED_BOX
+        calls = 0
+
+        class _CountingMatcher:
+            def match(self, line):
+                nonlocal calls
+                calls += 1
+                return real_matcher.match(line)
+
+        sample_body = "\n".join([
+            "Summary of change.",
+            "- [x] AI-assisted   ",
+            "- [x] AI-assisted   (note)",
+            "- [x] Added tests   x",
+            "- [x]    ",
+        ])
+        with mock.patch.object(proof, "_CHECKED_BOX", _CountingMatcher()):
+            got = proof._parse_pr_body_declarations(sample_body)
+        self.assertEqual(calls, 5)
+        self.assertEqual(got, {"ai": True, "no_ai": False})
+
+        for line, expected in (
+            ("- [x] AI-assisted   ", {"ai": True, "no_ai": False}),
+            ("- [x] AI-assisted   (note)", {"ai": True, "no_ai": False}),
+            ("- [x] Added tests   x", {"ai": False, "no_ai": False}),
+            ("- [x]    ", {"ai": False, "no_ai": False}),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(proof._parse_pr_body_declarations(line), expected)
+
+    def test_declaration_excluded_from_claimed_more_and_cli_options(self):
+        # _claimed_more ignores declaration (author usually exports proof.json before opening the PR)
+        doc = {
+            "findings": [
+                {"id": "tests", "title": "Tests", "status": "present", "confidence": "high"},
+                {"id": "declaration", "title": "Declaration", "status": "partial", "confidence": "high"},
+            ],
+            "link": {"strength": "strong"},
+        }
+        claimed = {"findings": [{"id": "declaration", "status": "present", "confidence": "high"}]}
+        self.assertEqual(proof._claimed_more(claimed, doc), [])
+
+        out, trust, repo, rng = self._packet()
+        body_path = os.path.join(self.root, "pr-body.md")
+        with open(body_path, "w", encoding="utf-8") as f:
+            f.write("- [x] AI-assisted\n")
+        # CLI --no-runs and --packet with --pr-body-file
+        cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code_def, md_def, err_def = _run_cli(["proof", "--no-runs", "--commits", rng, "--pr-body-file", body_path])
+            self.assertEqual(code_def, 0, err_def)
+            self.assertIn("- **Declaration** — missing · high:", md_def)
+            code_strict, _, _ = _run_cli(["proof", "--no-runs", "--commits", rng, "--pr-body-file", body_path,
+                                          "--fail-on", "missing"])
+            self.assertEqual(code_strict, 1)
+            code_pkt, md_pkt, err_pkt = _run_cli(["proof", "--packet", out, "--trust", trust, "--commits", rng,
+                                                  "--pr-body-file", body_path])
+            self.assertEqual(code_pkt, 0, err_pkt)
+            self.assertIn("- **Declaration** — present · high:", md_pkt)
+        finally:
+            os.chdir(cwd)
+        # Usage & read errors exit 2
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--packet", out, "--trust", trust])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--trust", trust])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--run", "abc"])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--pr-body-file", os.path.join(self.root, "missing.md")])[0], 2)
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--pr-body-file", self.root])[0], 2)
+        big = os.path.join(self.root, "big-body.md")
+        with open(big, "wb") as f:
+            f.write(b"a" * (proof.MAX_PR_BODY_BYTES + 1))
+        self.assertEqual(_run_cli(["proof", "--no-runs", "--pr-body-file", big])[0], 2)
+
+    def test_declaration_note_mode_reads_pr_body_file(self):
+        repo, rng, _, trust, _ = self._note_session()
+        body_path = os.path.join(self.root, "note-pr-body.md")
+        with open(body_path, "w", encoding="utf-8") as f:
+            f.write("- [x] AI-assisted\n")
+        cwd = os.getcwd()
+        try:
+            os.chdir(repo)
+            code, md, err = _run_cli(["proof", "--note", "--trust", trust, "--commits", rng,
+                                      "--pr-body-file", body_path])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, err)
+        self.assertIn("- **Declaration** — present · high: AI assistance declared (PR body AI-assisted checkbox)", md)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "the composite action run block is exercised by Linux CI")
+    def test_action_proof_mode_pr_body_from_event_path_and_allow_missing_packet(self):
+        out, trust, repo, rng = self._packet()
+        with tempfile.TemporaryDirectory() as temp:
+            verify = ActionInputs("run_block").runner(temp)
+            summary = os.path.join(temp, "summary.md")
+            pwn = os.path.join(temp, "should-not-exist")
+            event_ai = os.path.join(temp, "event-ai.json")
+            with open(event_ai, "w", encoding="utf-8") as f:
+                json.dump({"pull_request": {"body": f"- [x] AI-assisted\n- [x] Reviewed by a human\n$(touch {pwn})\n"}}, f)
+            event_clean = os.path.join(temp, "event-clean.json")
+            with open(event_clean, "w", encoding="utf-8") as f:
+                json.dump({"pull_request": {"body": "- [ ] AI-assisted\n"}}, f)
+
+            # 1. Packet present + GITHUB_EVENT_PATH PR body: read via python -I, no shell execution, Declaration present
+            env = {"TK_PROOF_PACKET": out, "TK_PROOF_COMMITS": rng, "TK_FAIL_ON": "",
+                   "GITHUB_EVENT_PATH": event_ai, "GITHUB_STEP_SUMMARY": summary, "PYTHONPATH": ROOT}
+            ok = verify("", trust=trust, cwd=repo, env=env)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertFalse(os.path.exists(pwn))
+            self.assertIn("- **Declaration** — present · high: AI assistance declared (PR body AI-assisted checkbox)",
+                          ok.stdout)
+            self.assertNotIn("Reviewed by a human", ok.stdout)
+
+            # 2. Missing packet with default allow-missing-packet=false stays an error (exit 2)
+            missing_pkt = os.path.join(temp, "no-such-packet")
+            err = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": missing_pkt,
+                                                         "TK_ALLOW_MISSING_PACKET": "false"})
+            self.assertEqual(err.returncode, 2, err.stdout + err.stderr)
+
+            # 3. Missing packet with allow-missing-packet=true -> 0-run card (declared: default 0, fail-on missing 1)
+            zero_def = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": missing_pkt,
+                                                              "TK_ALLOW_MISSING_PACKET": "true"})
+            self.assertEqual(zero_def.returncode, 0, zero_def.stdout + zero_def.stderr)
+            self.assertIn("No runs linked (no packet given): checked declarations only.", zero_def.stdout)
+            self.assertIn("- **Declaration** — missing · high: AI assistance declared (PR body AI-assisted checkbox)",
+                          zero_def.stdout)
+            junit_root = ElementTree.parse(os.path.join(temp, "runner", "tracekit-proof.xml")).getroot()
+            self.assertEqual((junit_root.get("tests"), junit_root.get("failures"), junit_root.get("skipped")), ("7", "0", "6"))
+
+            zero_strict = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": missing_pkt,
+                                                                 "TK_ALLOW_MISSING_PACKET": "true",
+                                                                 "TK_FAIL_ON": "missing"})
+            self.assertEqual(zero_strict.returncode, 1, zero_strict.stdout + zero_strict.stderr)
+
+            # 4. Missing packet with allow-missing-packet=true + clean PR body -> inconclusive · low, passes even --fail-on partial
+            zero_clean = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": missing_pkt,
+                                                                "TK_ALLOW_MISSING_PACKET": "true",
+                                                                "TK_FAIL_ON": "partial",
+                                                                "GITHUB_EVENT_PATH": event_clean})
+            self.assertEqual(zero_clean.returncode, 0, zero_clean.stdout + zero_clean.stderr)
+            self.assertIn("- **Declaration** — inconclusive · low:", zero_clean.stdout)
+
+            # 5. allow-missing-packet=true must NOT downgrade a dangling symlink or empty/corrupt packet dir
+            dangling = os.path.join(temp, "dangling-packet")
+            os.symlink(os.path.join(temp, "nonexistent-target"), dangling)
+            bad_link = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": dangling,
+                                                              "TK_ALLOW_MISSING_PACKET": "true"})
+            self.assertNotEqual(bad_link.returncode, 0)
+            empty_dir = os.path.join(temp, "empty-packet-dir")
+            os.makedirs(empty_dir)
+            bad_dir = verify("", trust=trust, cwd=repo, env={**env, "TK_PROOF_PACKET": empty_dir,
+                                                             "TK_ALLOW_MISSING_PACKET": "true"})
+            self.assertNotEqual(bad_dir.returncode, 0)
 
 
 class ProofCommitMatchingInputTests(unittest.TestCase):
@@ -2992,8 +4048,9 @@ class ProofCommitMatchingInputTests(unittest.TestCase):
 
 
 class ProofDocsTests(unittest.TestCase):
-    def test_every_surface_says_only_claude_codes_hook_records_the_position(self):
+    def test_every_surface_names_the_apps_whose_hooks_record_the_position(self):
         for name in ("docs/proof.md", "docs/limits.md", "README.md"):
             with self.subTest(doc=name), open(os.path.join(ROOT, name), encoding="utf-8") as f:
                 text = " ".join(f.read().split())
-                self.assertRegex(text, r"(?i)only Claude Code's hook[^.]*\b(?:records|does)\b", name)
+                self.assertRegex(text, r"(?i)only the hooks of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, "
+                                       r"Kilo Code and Copilot CLI record\b", name)

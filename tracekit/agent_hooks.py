@@ -37,13 +37,15 @@ Tool names are mapped onto Tracekit's policy vocabulary so the default rules app
     Open Interpreter  Codex's (a Codex fork, 0.0.61 recorded): Bash (its exec_command), apply_patch (the patch in
             `command`), mcp__s__t, view_image, spawn_agent and send_input, decided as Codex's are; under a non-native
             harness, Claude Code's tools as Claude Code's, and bash, exec_shell, write, write_file, edit, edit_file,
-            read, read_file, ReadMediaFile, glob, grep as Bash, Write, Edit, Read, Glob, Grep; a Read, Write or Edit
-            on every path it names (path, file_path, filePath); get_goal and other tools by name. A call from Code
+            read, read_file, ReadMediaFile, glob, grep as Bash, Write, Edit, Read, Glob, Grep, and list_dir with only
+            a path as LS; a Read, Write, Edit or LS on every path it names (path, file_path, filePath); get_goal,
+            grep_files, file_search and other tools by name. A call from Code
             Mode's exec has an exec-<uuid> call id
     Cursor  Shell, Read, Write, Grep, Delete, MCP:t   Bash, Read, Write, Grep, Edit, mcp__cursor__t (its hook sends an
             edit as a Write of the file); its transcripts' StrReplace, ApplyPatch, EditNotebook, search_replace, write,
             delete_file, edit_notebook -> Edit, Edit (all patch file headers in paths), NotebookEdit, Edit, Write, Edit,
-            NotebookEdit; WriteShellStdin, whose payload lacks the text it types, is denied in the hook
+            NotebookEdit; Fetch (url) and List (file_path, ignore), with nothing else sent, -> WebFetch, LS;
+            WriteShellStdin, whose payload lacks the text it types, is denied in the hook
     Gemini  run_shell_command, read_file, read_many_files, write_file, replace, glob, search_file_content,
             list_directory, web_fetch, google_web_search
             -> Bash, Read, Read, Write, Edit, Glob, Grep, LS, WebFetch, WebSearch (every path a file tool reads, under
@@ -214,6 +216,11 @@ CURSOR_EDITS = {"StrReplace": ("Edit", "path"), "search_replace": ("Edit", "file
                 "delete_file": ("Edit", "target_file"), "EditNotebook": ("NotebookEdit", "target_notebook"),
                 "edit_notebook": ("NotebookEdit", "target_notebook")}
 CURSOR_PATH_ARGS = ("file_path", "path", "target_file", "filePath", "target_notebook")
+# Fetch and List as its preToolUse hook sends them (createToolInput in Cursor 3.32.25's cursor-agent-exec and agent CLI
+# 2026.12.02): a WebFetch of `url`, an LS of `file_path` (with the `ignore` it also sends). A call without a non-empty
+# string there, a Fetch of a url that isn't http(s), or one with an argument its hook doesn't send, stays an unknown
+# tool
+CURSOR_READS = {"Fetch": ("WebFetch", ("url",)), "List": ("LS", ("file_path", "ignore"))}
 # OpenCode 2.x names bash `shell` and task `subagent`, and its read, write and edit read `path` (1.x: `filePath`); its
 # experimental_image_generate writes `path`, and reads its `images` as Kilo's generate_image reads `image` (tool())
 OPENCODE_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "apply_patch": "Edit",
@@ -498,10 +505,14 @@ CODEBUDDY_READS = {"NotebookRead": "notebook_path", "ViewImage": "image_path"}
 # `path`, a mention's app:// target too, is a Read of it, and a file item without one is blocked (_blocked)
 INTERPRETER_FILE_ITEMS = ("local_image", "local_audio", "skill")
 # the shell and file tools each non-native harness adds under other names (0.0.61's add_harness_alias_tools and
-# HarnessAliasHandler): exec_shell runs handle_bash, as bash does; ReadMediaFile reads `path` into the model's context
+# HarnessAliasHandler): exec_shell runs handle_bash, as bash does; ReadMediaFile reads `path` into the model's context.
+# deepseek-tui's list_dir lists the folder its ReadArgs `path` names (handle_deepseek_list_dir, core/src/tools/handlers/
+# harness_aliases.rs:3060 in 0.0.61, :3077 in 0.0.70). Its grep_files and file_search search the working folder and
+# read no path (DeepSeekGrepArgs, DeepSeekFileSearchArgs), so they stay unknown tools: a `path` the model sends them
+# isn't what they read
 INTERPRETER_TOOLS = {"bash": "Bash", "exec_shell": "Bash", "write": "Write", "write_file": "Write", "edit": "Edit",
                      "edit_file": "Edit", "read": "Read", "read_file": "Read", "ReadMediaFile": "Read",
-                     "glob": "Glob", "grep": "Grep"}
+                     "glob": "Glob", "grep": "Grep", "list_dir": "LS"}
 # the spellings its Read, Write and Edit handlers take a path under (serde aliases on ReadArgs, WriteArgs, EditArgs)
 INTERPRETER_PATH_KEYS = ("path", "file_path", "filePath")
 # jcode's tools (crates/jcode-app-core/src/tool): file tools read `file_path`, apply_patch `patch_text` (a call named
@@ -1077,8 +1088,15 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         return JCODE_TOOLS.get(name, name), ti
     if harness == "interpreter":   # its non-native harnesses' alias tools, as the calls they run
         sent, name = name, INTERPRETER_TOOLS.get(name, name)
-        if name in ("Read", "Write", "Edit"):   # every path the handler may read, so no spelling gets past the file rules
-            files = list(dict.fromkeys(ti[k] for k in INTERPRETER_PATH_KEYS if isinstance(ti.get(k), str) and ti[k]))
+        files = list(dict.fromkeys(ti[k] for k in INTERPRETER_PATH_KEYS if isinstance(ti.get(k), str) and ti[k]))
+        # a list_dir is an LS only with a path and no other argument; else it is decided below as any other call is,
+        # its `items` included (INTERPRETER_FILE_ITEMS)
+        ls = sent == "list_dir" and bool(files) and set(ti) <= set(INTERPRETER_PATH_KEYS)
+        if sent == "list_dir" and not ls:
+            name = sent
+        # every path the handler may read, so no spelling gets past the file rules (an LS's are recorded only: the
+        # packs don't class LS)
+        if name in ("Read", "Write", "Edit") or ls:
             ti["paths"], ti["file_path"] = files, files[0] if files else None
             # the text an edit writes, under Claude Code's name: EditArgs' newString, edit_file's replace
             spellings = (("search", "old_string"), ("replace", "new_string")) if sent == "edit_file" else \
@@ -1152,6 +1170,11 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         edit = CURSOR_EDITS.get(name)
         if edit and not isinstance(ti.get(edit[1]), str):   # no file to decide it on: left unmapped (CURSOR_EDITS)
             edit = None
+        read = CURSOR_READS.get(name)
+        if read and isinstance(ti.get(read[1][0]), str) and ti[read[1][0]] and set(ti) <= set(read[1]) and (
+                # only an http(s) url makes a Fetch a WebFetch: one of another scheme (file:) or of none keeps its name
+                name != "Fetch" or re.match(r"https?:", _url_text(ti["url"]), re.I | re.A)):
+            edit = read
         if edit and edit[0] == "NotebookEdit":   # v1 decides a NotebookEdit on its file_path and notebook_path
             ti["file_path"] = ti["notebook_path"] = ti["target_notebook"]
         for k in CURSOR_PATH_ARGS[1:]:
@@ -2422,12 +2445,12 @@ def _fit(lines, limit=500):
 def context_reply(harness, event, text, say=""):
     """The JSON `harness`'s hook prints to add `text` to the model's context at `event` (Claude Code's name for it),
     in the shape its own documentation gives (Cursor's sessionStart: additional_context; OpenHands' UserPromptSubmit:
-    a top-level additionalContext; Gemini CLI's: hookSpecificOutput.additionalContext, which its page gives with no
-    event name; the others': that with the event's name), with the person's `say` line where the app has a
-    systemMessage."""
+    a top-level additionalContext, as is what the OpenCode and Kilo Code plugin reads; Gemini CLI's:
+    hookSpecificOutput.additionalContext, which its page gives with no event name; the others': that with the event's
+    name), with the person's `say` line where the app has a systemMessage."""
     if harness == "cursor":
         return {"additional_context": text}
-    if harness in ("openhands", "gptme"):   # gptme's: what its Tracekit plugin reads to yield a pinned system message
+    if harness in ("openhands", "gptme", "opencode", "kilo"):   # the last three: what their Tracekit plugin reads
         return {"additionalContext": text}
     out = {"additionalContext": text} if harness == "gemini" else {"hookEventName": event, "additionalContext": text}
     return {"hookSpecificOutput": out, **({"systemMessage": say} if say else {})}
@@ -2704,7 +2727,9 @@ def _opencode_plugin(python, v2, harness="opencode"):
     1.x plugin. OpenCode runs plugins with Bun and awaits a before hook, so the hook's process, spawned without blocking
     OpenCode's event loop (parallel calls are decided at once), holds the call until Tracekit allows or denies it (or a
     person approves it); one that doesn't answer in time is killed and its call blocked. Each event's command names the
-    event, and runs the hook as install._hook_command does (python, or this interpreter)."""
+    event, and runs the hook as install._hook_command does (python, or this interpreter). The prompt hook's reply, when
+    it has text to add (the notice that the session is recorded: claude_code.NOTICE_EACH_PROMPT), is kept per session
+    and added to each model request through the app's system-context hook, since it isn't kept in the transcript."""
     from .install import _dev_hook_argv
     module = V2_MODULE if v2 else "tracekit.agent_hooks"
     commands = {ev: [python, "-I", "-m", module, harness, ev] if python else
@@ -2716,6 +2741,10 @@ const commands = {json.dumps(commands)};
 // above the most a hook takes to answer, a held call's approval wait included (Tracekit's APPROVAL_WAIT_S), as the
 // other coding agents' pre-tool timeout: a hook still running then hung, so it is killed and its call blocked
 const KILL_MS = 600000;
+// a prompt waits this long for its hook's text; later the prompt goes on without it, and a late reply serves the next request
+const NOTICE_WAIT_MS = 5000;
+// lean: a session's text lives as long as the server, one short string per session (a deleted session's is dropped in 2.x)
+const notices = new Map();   // sessionID -> the text its prompt hook last gave
 
 async function tracekit(event, input, toolInput, toolResponse, more) {{
   const payload = {{
@@ -2734,13 +2763,14 @@ async function tracekit(event, input, toolInput, toolResponse, more) {{
       cmd: commands[event],
       cwd: input.cwd,
       stdin: new TextEncoder().encode(JSON.stringify(payload)),
-      stdout: "ignore",
+      stdout: event === "session.prompt" ? "pipe" : "ignore",
       stderr: "pipe",
     }});
     timer = setTimeout(() => {{ killed = true; hook.kill("SIGKILL"); }}, KILL_MS);
-    const [message] = await Promise.all([new Response(hook.stderr).text(), hook.exited]);
+    const [message, output] = await Promise.all([new Response(hook.stderr).text(), new Response(hook.stdout).text(),
+                                                 hook.exited]);
     return killed ? {{ code: 1, message: `[tracekit] the hook did not answer in ${{KILL_MS / 1000}} s: stopped` }}
-      : {{ code: hook.exitCode, message: message.trim() }};
+      : {{ code: hook.exitCode, message: message.trim(), output }};
   }} catch (error) {{
     return {{ code: 1, message: `[tracekit] hook error (${{error}})` }};
   }} finally {{
@@ -2748,7 +2778,43 @@ async function tracekit(event, input, toolInput, toolResponse, more) {{
   }}
 }}
 
+// The session's prompt, recorded; the hook's `additionalContext` (a non-empty string, from a hook that exited 0) is what
+// each request of the session then carries, and any other reply takes it away. A prompt with no text (an image only) is
+// neither recorded nor answered, so it keeps the session's text. Never throws and never holds the prompt past
+// NOTICE_WAIT_MS
+async function recordPrompt(sessionID, cwd, prompt) {{
+  let wait;
+  try {{
+    if (!sessionID || !prompt) return;
+    const asked = tracekit("session.prompt", {{ sessionID, cwd }}, undefined, undefined, {{ prompt }}).then((result) => {{
+      if (result.code !== 0) console.error(result.message);
+      let text;
+      try {{ text = result.code === 0 && JSON.parse(result.output).additionalContext; }} catch (error) {{}}
+      if (typeof text === "string" && text) notices.set(sessionID, text); else notices.delete(sessionID);
+    }});
+    await Promise.race([asked, new Promise((done) => {{ wait = setTimeout(done, NOTICE_WAIT_MS); }})]);
+  }} catch (error) {{
+    console.error(`[tracekit] the prompt was not recorded (${{error}})`);
+  }} finally {{
+    clearTimeout(wait);
+  }}
+}}
+
 export const TracekitPlugin = async ({{ directory }}) => ({{
+  // Kilo's and OpenCode 1.x's prompt (OpenCode 2.x's is ctx.session.hook below); its parts are only read. Only what the
+  // person typed: Kilo's synthetic parts (a mentioned file's Read call and its whole text) are left out
+  "chat.message": async (input, output) => {{
+    await recordPrompt(input?.sessionID, directory, (output?.parts ?? [])
+      .filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\\n"));
+  }},
+  "experimental.chat.system.transform": async (input, output) => {{
+    try {{
+      const text = notices.get(input?.sessionID);
+      if (text) output.system.push(text);
+    }} catch (error) {{
+      console.error(`[tracekit] the notice was not added (${{error}})`);
+    }}
+  }},
   "tool.execute.before": async (input, output) => {{
     if (input.tool === "batch") {{   // OpenCode runs the calls inside a batch with no plugin hooks
       throw new Error({batch_error});
@@ -2790,17 +2856,30 @@ export default {{
         try {{
           if (prompted.has(event.messageID)) return;
           prompted.add(event.messageID);
-          const result = await tracekit("session.prompt", {{ sessionID: event.sessionID, cwd: ctx.location.directory }},
-                                        undefined, undefined, {{ prompt: event.prompt.text }});
-          if (result.code !== 0) console.error(result.message);
+          await recordPrompt(event.sessionID, ctx.location.directory, event.prompt.text);
         }} catch (error) {{
           console.error(`[tracekit] the prompt was not recorded (${{error}})`);
         }}
       }});
+      // runs before each model request of the agent loop; what it pushes into `system` is not kept in the transcript.
+      // Its own try: an OpenCode without the hook still records prompts and session ends
+      try {{
+        await ctx.session.hook("context", async (event) => {{
+          try {{
+            const text = notices.get(event.sessionID);
+            if (text) event.system.push({{ type: "text", text }});
+          }} catch (error) {{
+            console.error(`[tracekit] the notice was not added (${{error}})`);
+          }}
+        }});
+      }} catch (error) {{
+        console.error(`[tracekit] the notice that the session is recorded is not given (${{error}})`);
+      }}
       // a deleted session is over, so its run closes; OpenCode 2.x sends plugins no other session end
       const ended = new AbortController();
       (async () => {{
         for await (const event of ctx.event.subscribe({{ types: ["session.deleted"], signal: ended.signal }})) {{
+          notices.delete(event.data.sessionID);
           const result = await tracekit("session.deleted", {{ sessionID: event.data.sessionID,
                                                               cwd: ctx.location.directory }});
           if (result.code !== 0) console.error(result.message);

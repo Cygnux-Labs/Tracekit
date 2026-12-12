@@ -2770,6 +2770,38 @@ class CursorTools(unittest.TestCase):
         self.assertLess(time.process_time() - start, 1.0)
 
 
+class ListAndFetchMappings(unittest.TestCase):
+    """#974: Cursor's Fetch and List and deepseek-tui's list_dir are mapped with the argument their hook sends."""
+
+    def test_list_dir_is_an_ls_of_its_path_under_each_spelling(self):
+        for key in ("path", "file_path", "filePath"):
+            with self.subTest(key=key):
+                self.assertEqual(agent_hooks.tool("interpreter", "list_dir", {key: "/x"}),
+                                 ("LS", {key: "/x", "paths": ["/x"], "file_path": "/x"}))
+
+    def test_a_list_dir_with_items_is_decided_on_them_as_before(self):
+        # its `items` are read as any other call's are (INTERPRETER_FILE_ITEMS), so a file item stays a Read of it
+        name, ti = agent_hooks.tool("interpreter", "list_dir",
+                                    {"path": "/w", "items": [{"type": "local_image", "path": "/home/u/.ssh/id_rsa"}]})
+        self.assertEqual((name, ti["paths"]), ("Read", ["/home/u/.ssh/id_rsa"]))
+        name, ti = agent_hooks.tool("interpreter", "list_dir", {"path": "/w", "items": [{"type": "skill"}]})
+        self.assertEqual((name, ti["paths"]), ("Read", [None]))   # a pathless item, which the hook denies
+
+    def test_cursor_fetch_and_list_keep_the_argument_their_hook_sends(self):
+        self.assertEqual(agent_hooks.tool("cursor", "Fetch", {"url": "https://x.example/"}),
+                         ("WebFetch", {"url": "https://x.example/"}))
+        self.assertEqual(agent_hooks.tool("cursor", "List", {"file_path": "/w", "ignore": ["node_modules"]}),
+                         ("LS", {"file_path": "/w", "ignore": ["node_modules"]}))
+
+    def test_a_cursor_fetch_is_a_webfetch_only_of_an_http_url(self):
+        # the scheme as a URL parser reads it (_url_text): any case, outer spaces and inner tabs dropped, ASCII only
+        for url, name in (("HTTP://x.example/", "WebFetch"), (" https://x.example/", "WebFetch"),
+                          ("ht\ttp://x.example/", "WebFetch"), ("http\u017f://x.example/", "Fetch"),
+                          ("x.example/a", "Fetch")):
+            with self.subTest(url=url):
+                self.assertEqual(agent_hooks.tool("cursor", "Fetch", {"url": url})[0], name)
+
+
 class CodexPatchHeaders(unittest.TestCase):
     """Codex (codex-rs/apply-patch) reads a hunk header after Begin Patch, an Add or a Delete hunk from the line with its
     Unicode whitespace trimmed, so an indented header names a file Codex writes."""

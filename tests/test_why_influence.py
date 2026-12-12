@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import factories  # noqa: E402
+from tracekit import view  # noqa: E402
 from tracekit.policy2 import compile as compile_policy  # noqa: E402
 from tracekit.why import build_graph, load_run  # noqa: E402
 from tracekit.why import analysis, influence  # noqa: E402
@@ -936,12 +937,42 @@ class GatewaySeen(unittest.TestCase):
                 f.write(f"version: t-{name}\ndescription: test\n{listed}")
             pol, errors = compile_policy.build(path)
             self.assertEqual(errors, [])
-
-            class Reasons(dict):
-                policies = {"sha256:" + name: pol}
-            run = load_run(convert(self.records("gateway", "sha256:" + name), os.path.join(self.tmp, name), Reasons()))
+            reasons = view.Reasons()
+            reasons.policies = {"sha256:" + name: pol}
+            run = load_run(convert(self.records("gateway", "sha256:" + name), os.path.join(self.tmp, name), reasons))
             trust[name] = (run.of_type("decision")[0]["context"][-1]["trust"], run.of_type("action")[0]["trust"])
         self.assertEqual(trust, {"listed": ("untrusted", "untrusted"), "unlisted": ("trusted", "trusted")})
+
+    def trust_of(self, policy_hash, reasons):
+        """The trust of the first call's result in a fresh import of one run decided under `policy_hash`."""
+        out = tempfile.mkdtemp(dir=self.tmp)
+        return load_run(convert(self.records("gateway", policy_hash), out, reasons)).of_type("action")[0]["trust"]
+
+    def unlisted(self):
+        """A policy that lists no tool's results as untrusted."""
+        path = os.path.join(self.tmp, "unlisted.yaml")
+        with open(path, "w") as f:
+            f.write("version: t-unlisted\ndescription: test\n")
+        pol, errors = compile_policy.build(path)
+        self.assertEqual(errors, [])
+        return pol
+
+    def test_runs_imported_under_one_policy_build_its_engine_once(self):
+        """The viewer imports every run it checks under the same reasons: the Engine is built once for them, not once
+        per run (#1390: the start-up CPU of a store of 2,024 runs)."""
+        reasons = view.Reasons()
+        reasons.policies = {"sha256:p": self.unlisted()}
+        with mock.patch.object(view, "Engine", wraps=view.Engine) as built:
+            self.assertEqual([self.trust_of("sha256:p", reasons) for _ in range(2)], ["trusted", "trusted"])
+        self.assertEqual(built.call_count, 1)
+
+    def test_a_policy_the_reasons_lack_reads_untrusted_and_is_found_once_added(self):
+        """A miss is not kept: a policy added to the reasons after a run read it as unknown is found for the next."""
+        reasons = view.Reasons()
+        reasons.policies = {}
+        self.assertEqual(self.trust_of("sha256:later", reasons), "untrusted")
+        reasons.policies["sha256:later"] = self.unlisted()
+        self.assertEqual(self.trust_of("sha256:later", reasons), "trusted")
 
     def test_a_refused_call_the_request_answers_adds_nothing(self):
         """A refused call has no result the run recorded: the harness's answer to the model is not in the log."""

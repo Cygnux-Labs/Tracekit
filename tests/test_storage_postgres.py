@@ -142,6 +142,66 @@ class TestPostgresStorage(PgCase):
         s.content_key_put("ab" * 16, "acme", "run-1", b"w")
         self.assertEqual(s.content_key("ab" * 16, "acme", "run-1"), b"w")
 
+    def test_a_version_2_store_without_per_record_columns_falls_back_until_re_migrated(self):
+        """A version 2 store migrated before per-record retention stays on per-run expiry until migrate() runs again."""
+        sql(self.admin, "DROP INDEX IF EXISTS tracekit_content_stored, tracekit_content_keys_stored")
+        sql(self.admin, "ALTER TABLE tracekit_content DROP COLUMN stored")
+        sql(self.admin, "ALTER TABLE tracekit_content_keys DROP COLUMN erased_through")
+        log, t0 = "ab" * 16, 1_700_000_000.0
+        s = self.open(content=True)
+        try:
+            self.assertFalse(s._vault_per_record)
+            with mock.patch("time.time", return_value=t0):
+                s.content_key_put(log, "acme", "long-run", b"w1")
+                s.content_put(log, "acme", "long-run", 1, b"day0")
+            with mock.patch("time.time", return_value=t0 + 10 * 86400):
+                s.content_put(log, "acme", "long-run", 2, b"day10")
+            self.assertIsNone(s.content_erased_through(log, "acme", "long-run"))
+            # Without the per-record columns, expiry falls back to key.stored (t0) rather than pruning per record.
+            self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 - 10), ("kept", [], False))
+            self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 5 * 86400), ("erase_all", 1, False))
+        finally:
+            s.close()
+        self.assertEqual(postgres.migrate(self.admin), postgres.VERSION)
+        s = self.open(content=True)
+        self.addCleanup(s.close)
+        self.assertTrue(s._vault_per_record)
+
+    def test_postgres_re_migrate_dates_preexisting_null_rows_by_key_and_new_rows_per_record(self):
+        """After re-migrating a version 2 store, preexisting rows have stored NULL and expire by the key's stored
+        time while rows written after the migrate expire by their own timestamps."""
+        sql(self.admin, "DROP INDEX IF EXISTS tracekit_content_stored, tracekit_content_keys_stored")
+        sql(self.admin, "ALTER TABLE tracekit_content DROP COLUMN stored")
+        sql(self.admin, "ALTER TABLE tracekit_content_keys DROP COLUMN erased_through")
+        log, t0, day = "ef" * 16, 1_700_000_000.0, 86400.0
+        s = self.open(content=True)
+        try:
+            with mock.patch("time.time", return_value=t0):
+                s.content_key_put(log, "acme", "long-run", b"w1")
+                s.content_put(log, "acme", "long-run", 1, b"legacy-1")
+                s.content_put(log, "acme", "long-run", 2, b"legacy-2")
+        finally:
+            s.close()
+        self.assertEqual(postgres.migrate(self.admin), postgres.VERSION)
+        self.assertEqual(sql(self.admin, "SELECT seq, stored FROM tracekit_content WHERE run_id = 'long-run' ORDER BY seq"),
+                         [(1, None), (2, None)])
+        s = self.open(content=True)
+        self.addCleanup(s.close)
+        self.assertTrue(s._vault_per_record)
+        with mock.patch("time.time", return_value=t0 + 8 * day):
+            s.content_put(log, "acme", "long-run", 3, b"new-3")
+        # Before t0 expires: legacy NULL rows (dated by key.stored = t0 >= cutoff) are kept.
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 - 60, limit=10), ("kept", [], False))
+        # Past t0 + 1 day (7-day retention on day 8): legacy NULL rows expire by key.stored, new row survives.
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 1 * day, limit=10),
+                         ("pruned", [1, 2], False))
+        self.assertEqual([s.content_get(log, "acme", "long-run", n) for n in (1, 2, 3)], [None, None, b"new-3"])
+        self.assertEqual(s.content_erased_through(log, "acme", "long-run"), 2)
+        self.assertEqual(s.content_runs(before=t0 + 1 * day), [])
+        # Once the new row itself is older than cutoff, the run expires whole.
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 16 * day, limit=10),
+                         ("erase_all", 1, False))
+
     def test_a_killed_transaction_leaves_nothing(self):
         s, c = self.open(ACK_ON_FSYNC), Chain()
         self.addCleanup(s.close)

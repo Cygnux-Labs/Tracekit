@@ -241,6 +241,30 @@ class Panels(unittest.TestCase):
             process.stdout.write(JSON.stringify([runSentence({ verdict: "verified", otel: o }), runSentence({ verdict: "verified" })]));"""))
         self.assertEqual(out, ["Verified. 0 decided · 7 reported by the application.", "Verified. 0 calls."])
 
+    def test_the_review_sentence_counts_each_call_once(self):
+        """The sentence read "9 calls: 6 ran, 2 blocked, 2 held (1 approved, 1 rejected)": the approved hold that ran was
+        counted as ran and as held, so the counts added up to 10. Each call is now counted once."""
+        needs_node(self)
+        out = json.loads(page_js(["plural", "otelCalls", "runCalls", "ANSWER", "lastAnswer", "ended", "appPill", "heldCall",
+                                  "OPENHOLD", "runSentence"], """
+            const S = { recs: [], sessions: new Map([["fin", { end: 9 }], ["open", { end: null }]]) }, STOPPED = "";
+            const call = (session, v2, more = {}) => ({ agent: { session }, v2, approvals: [], ...more });
+            const ok = { tk_seq: 1 }, answer = approval => [{ v2: { approval } }];
+            const ran = s => call(s, { decision: "allow" }, { post: ok }), blocked = s => call(s, { decision: "deny" }, { denied: true });
+            const held = (s, a, post) => call(s, { decision: "ask" }, { approvals: a ? answer(a) : [], ...(post ? { post: ok } : {}) });
+            const sentence = list => { S.actList = list; return runSentence({ verdict: "verified" }); };
+            const issue = ["fin", "fin", "fin", "fin", "fin"].map(ran).concat([blocked("fin"), blocked("fin"), held("fin", "approve", true), held("fin", "reject")]);
+            process.stdout.write(JSON.stringify([
+              sentence(issue),
+              sentence([ran("fin"), held("fin"), held("fin", "approve", true), held("fin", "reject")]),
+              sentence([ran("open"), held("open"), call("open", { decision: "allow" })]),
+              sentence([ran("fin"), { ...blocked("fin"), post: ok }, blocked("fin"), held("fin", null, true)])]));"""))
+        self.assertEqual(out, [
+            "Verified. 9 calls: 6 ran (1 after a hold: 1 approved), 2 blocked, 1 held (1 rejected).",
+            "Verified. 4 calls: 2 ran (1 after a hold: 1 approved), 0 blocked, 2 held (1 not answered, 1 rejected).",
+            "Verified. 3 calls: 1 ran, 0 blocked, 1 held (1 not answered yet), 1 without a result.",
+            "Verified. 4 calls: 3 ran (1 after a hold: 1 not answered; 1 blocked, ran anyway), 1 blocked."])
+
     def test_the_tree_puts_each_after_its_parent_and_keeps_orphans_and_loops(self):
         """Panel 1 listed runs by time and sub-agents one level under main: who started whom was not shown."""
         needs_node(self)
@@ -491,6 +515,44 @@ def hold(seq, call, run="r1", **v2):
 
 def answer(seq, call, how, run="r1", **v2):
     return {"event": "tk_alert", "session_id": run, "tk_seq": seq, "v2": {"tool_use_id": call, "approval": how, **v2}}
+
+
+class RunReviewWords(unittest.TestCase):
+    """#1206: the run review said COVERAGE, MONITORABILITY and `TK-X201 for 4: …`. Its lines say what each means in plain
+    words now; the precise terms are the tooltips."""
+
+    def js(self, names, call):
+        return json.loads(page_js(["esc", "plural", *names], f"process.stdout.write(JSON.stringify({call}));"))
+
+    def test_monitorability_says_how_many_actions_a_person_can_read_the_reasoning_of(self):
+        needs_node(self)
+        self.assertEqual(self.js(["FORM", "reasoningWords"], 'reasoningWords({"actions": 5, "readable": 2, "forms": '
+                                 '{"full": 0, "summary": 2, "withheld": 1, "none": 2, "unknown": 0}})'),
+                         "you can read why the agent acted for 2 of its 5 actions · 2 as a summary, 1 withheld or "
+                         "sealed, 2 with none recorded")
+        self.assertEqual(self.js(["FORM", "reasoningWords"], 'reasoningWords({"actions": 1, "readable": 1, "forms": '
+                                 '{"full": 1}})'), "you can read why the agent acted for 1 of its 1 action · 1 in full")
+
+    def test_a_check_that_could_not_run_says_what_it_looks_for_its_rule_id_in_the_tooltip(self):
+        # a check's title names a finding: framed as what was looked for, it doesn't read as one found
+        needs_node(self)
+        html = self.js(["uncheckedHtml"], 'uncheckedHtml([{"rule": "TK-X201", "title": "Action with no reasoning '
+                       'before it", "code": "no_response", "n": 4, "text": "no model response was recorded for this '
+                       'call"}])')
+        self.assertTrue(html.startswith('<div title="TK-X201 · no_response">looking for “Action with no reasoning '
+                                        'before it”, 4 couldn&#39;t be checked: no model response was recorded for this '
+                                        'call</div>'))
+        self.assertIn("an unchecked item never counts as a pass", html)
+
+    def test_the_review_labels_its_lines_in_plain_words_the_old_terms_kept_as_tooltips(self):
+        start = PAGE.index("    function reviewHtml(r, cmds = true) {")
+        body = PAGE[start:PAGE.index("\n    }\n", start)]
+        self.assertIn('line(null, "CROSS-CHECK", c ? c.words', body)
+        self.assertIn('"COVERAGE " + (c ? `layers', body)
+        self.assertIn('line(null, "REASONING", reasoningWords(m), "", "MONITORABILITY "', body)
+        self.assertIn("<dt title=\"NOT CHECKABLE\">COULDN'T CHECK</dt>", body)
+        for old in ('line(null, "COVERAGE"', 'line(null, "MONITORABILITY"', "<dt>NOT CHECKABLE</dt>", "${g.rule} for"):
+            self.assertNotIn(old, body)
 
 
 class WaitingForYou(unittest.TestCase):
@@ -1052,7 +1114,7 @@ class Permissions(unittest.TestCase):
             process.stdout.write(JSON.stringify([S.actList.map(a => [a.id, callState(a)]), runSentence({{ verdict: "verified" }})]));"""))
         self.assertEqual(read[0], [[jkey("r1", "c1"), ["s-ok", "ALLOWED IN CLAUDE CODE"]],
                                    [jkey("r1", "c2"), ["s-err", "NOT ANSWERED · RAN ANYWAY"]]])
-        self.assertEqual(read[1], "Verified. 2 calls: 2 ran, 0 blocked, 2 held (1 allowed in claude code, 1 not answered yet).")
+        self.assertEqual(read[1], "Verified. 2 calls: 2 ran (2 after a hold: 1 allowed in claude code, 1 not answered yet), 0 blocked.")
         self.assertEqual(out[0], [["c2", "all ask expired", "s-err", "NOT ANSWERED · RAN ANYWAY"],
                                   ["c1", "all ask", "s-ok", "ALLOWED IN CLAUDE CODE"]])
         self.assertEqual(out[1], ["s-ok", "ALLOWED IN CLAUDE CODE"])
@@ -4051,7 +4113,7 @@ class ApproveThenRetry(unittest.TestCase):
         self.assertEqual(out["live"], [[[[2, "APPROVED"], [5, "TO ANSWER"]], True, 3], [[[2, "APPROVED · RAN"]], True, 2]])
         self.assertEqual(out["load"], [[[2, "APPROVED · RAN"]], True, 3])
         self.assertIn("the agent sent this call again, with its id", out["under"])
-        self.assertEqual(out["sentence"], "Verified. 1 call: 1 ran, 0 blocked, 1 held (1 approved).")
+        self.assertEqual(out["sentence"], "Verified. 1 call: 1 ran (1 after a hold: 1 approved), 0 blocked.")
         self.assertEqual(out["perm"], [["c1", "APPROVED · RAN"]])
         hz = json.loads(page_js(["dict", "FIELD", "FILE_TOOLS", "subject", "rel", "category", "ANSWER", "lseq", "vis", "treeOrder",
                                  "HZMAX", "hzRad", "hzPath", "HZVERB", "HZNOUN", "hzCmd", "hzSh", "HZPRE", "HZNOP", "hzDataWords", "hzHost", "hzPlace", "hzRest", "HZBAND", "hzPack", "hzNest", "hzWhere", "used", "foldsOf", "FOLDS", "callKey", "actsOf", "latestAct", "couldRun", "tuid", "hzData"], f"""

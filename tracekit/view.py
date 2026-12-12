@@ -100,7 +100,8 @@ from .why.server import Store
 POLL_S = 1.0
 # the checks of runs that grew take at most 1/(1 + BACKOFF) of a core: after one, none for BACKOFF x its CPU time
 BACKOFF = 40
-MIRROR_BACKOFF = 100   # a run's graph is imported again no sooner than this x its last import's CPU time after it
+MIRROR_WATCH_S = 60   # the why watcher's pause over the viewer's own imports, which wake it as each lands (mirror_run)
+MIRROR_BACKOFF = 100  # a run's graph is imported again no sooner than this x its last import's CPU time after it
 # a run that did not grow is verified again this long after its last check, one run a pass: in a Postgres store, and
 # a run that failed or could not be checked
 RECHECK_S = 300
@@ -323,9 +324,16 @@ LAYER_WORDS = {"L1": "the run's state writes", "L2": "the signer's decisions", "
 
 def coverage_words(cov, provider_run=None):
     """What saw this run's calls and how they matched, from run.final's coverage: for a person, the layers and
-    kinds stay on the row for its tooltip."""
-    seen = " and ".join(LAYER_WORDS.get(x, x) for x in cov.get("layers") or []) or "nothing"
-    return (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+    kinds stay on the row for its tooltip. Calls are matched against the model's own tool requests (L3): without them,
+    and with nothing flagged unmatched, there was nothing to match against, which "0 matched between them" would read
+    as a result (#1206)."""
+    layers = cov.get("layers") or []
+    seen = " and ".join(LAYER_WORDS.get(x, x) for x in layers)
+    said = (f"calls seen through {seen} · {cov.get('reconciled', 0)} matched between them"
+            if "L3" in layers or cov.get("unreconciled")
+            else f"calls seen only through {seen}, so there was nothing to match them against" if layers
+            else "nothing recorded what saw the calls")
+    return (said
             + "".join(f" · {n} not matched ({GAP_WORDS.get('reconcile.' + k) or GAP_WORDS.get(k, k)})" for k, n in sorted((cov.get("unreconciled") or {}).items()))
             + (f" · {provider_run} run by the model provider" if provider_run else ""))
 
@@ -375,6 +383,18 @@ SEVERE_GAPS = {"hook_missing", "proxy_missing", "policy_unrecorded", "state_tamp
 class Reasons(dict):
     """policy_hash -> {rule id: {reason[, remedy]}}, and `policies`: policy_hash -> that compiled policy."""
     policies = {}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.engines = {}   # policy_hash -> its Engine, built when first asked for (engine)
+
+    def engine(self, h):
+        """The Engine of the policy `h` names, built once for these reasons and shared by every run and page read under
+        them (a policy hash names its exact contents); None for a policy they don't have, asked again next time, so a
+        policy added to `policies` later is found."""
+        if h not in self.engines and (pol := self.policies.get(h)):
+            self.engines[h] = Engine(pol)
+        return self.engines.get(h)
 
 
 def policy_reasons(paths=(), kept=None):
@@ -435,7 +455,6 @@ class Translator(observe.Translator):
     def __init__(self, reasons=None):
         super().__init__()
         self.reasons = reasons or {}
-        self.engines = {}   # policy_hash -> its Engine (None: a policy this viewer doesn't have), built when first read
         # approval_id -> (tool, rule ids, tool call id), and shadow suggestions: the newest MAX_RUNS_KEPT each, like agent_names
         self.requests, self.suggested = (observe._Bounded(observe.MAX_RUNS_KEPT),
                                          observe._Bounded(observe.MAX_RUNS_KEPT))
@@ -463,11 +482,8 @@ class Translator(observe.Translator):
         own checks, such as TK-UNKNOWN-TOOL, have none). The record names no class: a rule that matched under another
         one (a class hint the signer also checked, an MCP tool's bare name, the tool a renamed one spells) sets
         `other`."""
-        h = d.get("policy_hash")
-        if h not in self.engines:
-            pol = getattr(self.reasons, "policies", {}).get(h)
-            self.engines[h] = pol and Engine(pol)
-        eng, ids = self.engines[h], set(d.get("rule_ids") or ())
+        eng = self.reasons.engine(d.get("policy_hash")) if isinstance(self.reasons, Reasons) else None
+        ids = set(d.get("rule_ids") or ())
         # the engine never read the arguments (TK-ARGS-INVALID), or ran out of time and denied: no rule was read in full
         if not (eng and d.get("tool")) or "TK-ARGS-INVALID" in ids or d.get("nondeterministic"):
             return {}
@@ -1266,37 +1282,100 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
         except (SignerUnavailable, OSError):
             state["client"] = None
         return out
+
+    def close():
+        client = state["client"]
+        state["client"] = None
+        if hasattr(client, "close"):
+            client.close()
+    read.close = close
     return read
 
 
-def store_content_source(data_dir, purpose="tracekit view"):
+def require_signer_store(data_dir):
+    """ValueError unless `data_dir` holds a signer store: checked before any reader or signer opens it."""
+    from .signer import service as svc
+    if not os.path.isfile(os.path.join(svc.data_dir_at(data_dir), "log.vkey")):
+        raise ValueError(f"{data_dir} has no log.vkey yet: start the signer once")
+
+
+def content_allowed(cfg, purpose="tracekit view", log_vkey=None):
+    """False, and why on stderr, when the store fails the check tracekit report makes (a record edited, or the records'
+    hashes not making the root of the signer's newest checkpoint): no signer is opened over it, since a read could
+    sign a content.accessed onto it. ValueError where `cfg`'s data dir is no signer store."""
+    from . import report   # report imports this module
+    require_signer_store(cfg["data_dir"])
+    vkeys, _ = store_trust(cfg, log_vkey)
+    r, size, root, problem, edited = None, 0, None, None, {}
+    try:
+        r = reader(cfg)
+        cp = r.checkpoint_latest()
+        if cp and cp[0] > r.tree.size:   # a checkpoint written while it opened: read again, as verify_store
+            r.close()
+            r = reader(cfg)
+        if cp:
+            try:
+                _, size, root, _ = checkpoint.open_note(cp[1], vkeys)
+            except checkpoint.NoteError as e:
+                problem = f"its newest checkpoint doesn't verify against the log key it pins ({e})"
+        if not problem:
+            problem, edited, _, _ = report._check_store(r, size, root)
+    except StorageCorrupt as e:   # the store won't open or read: said like any other failed check, not a traceback
+        problem = str(e).split("; run ")[0]
+    finally:
+        if r:
+            r.close()
+    if problem or edited:
+        print(f"{purpose}: {report.no_content(problem, edited)}", file=sys.stderr)
+    return not (problem or edited)
+
+
+def store_content_source(data_dir, purpose="tracekit view", hint=None):
     """dev_content_source for a signer data dir that is not the dev signer's (a `tracekit demo --keep` store): a
-    same-user signer opened over it, which grants this user content_read and serves content_get on a socket in a temp
-    dir, so each read is still one signed content.accessed record in that store. None where there are no Unix sockets."""
+    same-user signer opened over it in content_only mode, granting this user only content_read and serving content_get
+    on a socket in a temp dir, so each read is still one signed content.accessed record in that store without sweeping,
+    finalizing runs, pruning approval files, expiring retained content, or snapshotting. None where there are no Unix
+    sockets. ValueError, with nothing written, where `data_dir` is no signer store: opening a signer there would create
+    a new one, so a mistyped path would read as an empty store with its own key."""
+    from .signer import service as svc
+    require_signer_store(data_dir)
     if not hasattr(socket, "AF_UNIX"):   # lean: the dev signer's TCP endpoint (tcp_dev) is not wired here; add it for Windows
         return None
-    from .signer import service as svc
     from .transport import answering_hello, hello
     from .transport.unix import UnixServer
     try:
-        service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0, content={"retain": True},
-                                    authorize={svc._dev_identity(): sorted(svc.DEFAULT_GRANTS | {svc.CONTENT_READ})})
+        service = svc.SignerService(data_dir, isolation="same-user", fsck_every_s=0,
+                                    authorize={svc._dev_identity(): [svc.CONTENT_READ]}, content_only=True)
     except BlockingIOError:   # the store's own signer is running: it answers content reads (`tracekit view --dev`)
-        command = "tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content"
+        command = hint or ("tracekit view --dev" if purpose == "tracekit view" else "tracekit report --content")
         print(f"{purpose}: a signer is running on {data_dir}, so commands are shown through it: "
               f"use `{command}` with the dev store", file=sys.stderr)
+        return None
+    except StorageCorrupt as e:   # an edited record: no run's commands are read, the page still comes
+        print(f"{purpose}: the store's signer won't open it ({str(e).split('; run ')[0]}), so commands aren't shown; "
+              "run `tracekit signer fsck` to see the edited records", file=sys.stderr)
         return None
     d = tempfile.mkdtemp(prefix="tk-view-", dir="/tmp" if os.path.isdir("/tmp") else None)   # macOS caps socket paths
     srv = UnixServer(os.path.join(d, "signer.sock"), answering_hello(service.handle_frame, hello()))
     threading.Thread(target=srv.serve_forever, args=(0.2,), daemon=True).start()
+    read = dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
+    close_client = read.close
+    closed = False
 
     def close():
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        atexit.unregister(close)
+        close_client()
         srv.shutdown()
         srv.server_close()
         service.close()
         shutil.rmtree(d, ignore_errors=True)
     atexit.register(close)
-    return dev_content_source(purpose, connect=lambda: Client(os.path.join(d, "signer.sock")))
+    read.close = close
+    return read
 
 
 def dev_analysis():
@@ -1366,6 +1445,9 @@ class StoreFeed:
         # them summed per day instead
         self.fleet_runs = {}
         self.fleet_found = {}   # (tenant, run_id) -> the viewer's own findings of the run, kept across its re-summaries
+        # counts each change to what fleet_state() reads (fleet_runs, fleet_found, runs' verdicts, listed, stopped),
+        # under self.lock
+        self.fleet_version = 0
         # (tenant, run_id) -> the run's task fit as /api/task serves it (taskfit.label's JSON): the newest TASKS_MAX bytes
         self.tasks, self.tasks_size = collections.OrderedDict(), 0
         self.verifying = threading.BoundedSemaphore(2)   # /api/rows checks at once
@@ -1399,6 +1481,14 @@ class StoreFeed:
             self._mlock.notify_all()
         for t in self.threads:
             t.join()
+        if hasattr(self.content, "close"):
+            self.content.close()
+
+    def _set_stopped(self, msg):
+        with self.lock:
+            if self.stopped != msg:
+                self.stopped = msg
+                self.fleet_version += 1
 
     def _watch(self):
         seen = None
@@ -1416,15 +1506,15 @@ class StoreFeed:
                     seen = stamp
                     try:
                         self.refresh()
-                        self.stopped = None
+                        self._set_stopped(None)
                     except Exception as e:   # the store unreadable, its note gone or gone back, or a bug: said, tried again
                         print(f"tracekit view: cannot check {self.store}: {e!r}", file=sys.stderr, flush=True)
-                        self.stopped = f"verification stopped: {self.store} can't be checked ({type(e).__name__}: " \
-                                       f"{e}); no run is checked until it can be"
+                        self._set_stopped(f"verification stopped: {self.store} can't be checked ({type(e).__name__}: "
+                                          f"{e}); no run is checked until it can be")
                 self._stop.wait(min(POLL_S, max(0.05, self.due - time.monotonic())))   # a pause ending sooner
         except BaseException as e:   # whatever ends the watch but close(): the page stops saying LIVE
-            self.stopped = f"verification stopped ({type(e).__name__}: {e}): no run is checked until tracekit view " \
-                           "restarts"
+            self._set_stopped(f"verification stopped ({type(e).__name__}: {e}): no run is checked until tracekit view "
+                              "restarts")
             raise
 
     def refresh(self):
@@ -1463,8 +1553,11 @@ class StoreFeed:
                           "again", file=sys.stderr, flush=True)
                     self._again(None)
             self.noted, self.signed = (note[0], note[1]) if note else (0, None)
+            listed = {k for k in r.runs if k[1] != SIGNER_RUN[1]}
             with self.lock:
-                self.listed = {k for k in r.runs if k[1] != SIGNER_RUN[1]}
+                if listed != self.listed:
+                    self.listed = listed
+                    self.fleet_version += 1
             def order(kv):   # what runs added, the one checked longest ago first; then runs waiting for a re-check, in
                 state = self.runs.get(kv[0]) or {}   # the order they started waiting; then runs not checked yet, the
                 if state.get("count") and not state.get("again"):   # newest first, the signer's own after the agents'
@@ -1496,6 +1589,7 @@ class StoreFeed:
                     name = name if isinstance(name, str) else None
                     with self.lock:
                         self.runs[key] = {"count": 0, "shown": 0, "failed": None}
+                        self.fleet_version += 1
                         self._append([{**self.tr._base({"run_id": key[1]}, {}, "tk_run"), "tenant": key[0],
                                        "analysis": True, "review": {"verdict": "pending", "agent": name,
                                                                     "label": OPERATOR_SIDE}}], key)
@@ -1549,10 +1643,12 @@ class StoreFeed:
         until then a run that verified reads re-checking (a pending review), never its old verdict."""
         with self.lock:   # rows() too, off the watch thread
             self.detected += 1
+            changed = False
             for key, state in self.runs.items():
                 if keys is not None and key not in keys or state.get("again"):
                     continue
                 state["again"] = self.detected
+                changed = True
                 self.bundles.pop(key, None)
                 was = (self.latest.get(key) or self.kept.get(key) or {}).get("review")
                 if state.get("count") and not state.get("failed") and was:
@@ -1562,6 +1658,8 @@ class StoreFeed:
                     if key[1] == SIGNER_RUN[1]:
                         row.update(signer=True, agent="signer")
                     self._append([row], key)
+            if changed:
+                self.fleet_version += 1
 
     def _check(self, reader, note, key, count):
         """_verify, where an error gives the run a "not checked" row and is tried again as a run that did not grow
@@ -1581,6 +1679,7 @@ class StoreFeed:
             with self.lock:
                 self.runs[key] = dict(self.runs.get(key) or {"count": 0, "shown": 0}, count=count,
                                       failed="NOT CHECKED (error)", checked=time.monotonic(), again=False)
+                self.fleet_version += 1
                 self._append([dict(row, tenant=key[0])], key)
 
     def _verify(self, reader, note, key, count):
@@ -1673,12 +1772,15 @@ class StoreFeed:
         if key[1] == SIGNER_RUN[1]:
             new[-1].update(signer=True, agent="signer")
         with self.lock:
+            prev = self.runs.get(key) or {}
             self.runs[key] = state
             if code or not fleet_run:
                 self.fleet_runs.pop(key, None)
                 self.fleet_found.pop(key, None)   # it is analysed again if it verifies again
             else:
                 self.fleet_runs[key] = fleet_run
+            if key[1] != SIGNER_RUN[1] or bool(code) != bool(prev.get("failed")) or waited:
+                self.fleet_version += 1
             if code:   # its records, and the reports and findings of when it verified
                 for i, x in enumerate(self.records):
                     if x is not observe.RETRACTED and (x.get("tenant"), x.get("session_id")) == key:
@@ -1710,7 +1812,10 @@ class StoreFeed:
             row = {**self.tr._base(e, {}, "tk_run"), "analysis": True, "review": dict(rv, findings=summary)}
             with self.lock:
                 if key in self.fleet_runs:
-                    self.fleet_found[key] = fleet.findings(found, records)
+                    new_found = fleet.findings(found, records)
+                    if new_found != self.fleet_found.get(key, []):
+                        self.fleet_version += 1
+                    self.fleet_found[key] = new_found
                 self._append([dict(x, tenant=tenant) for x in found + [row]], key)
 
     def _mirrors(self):
@@ -1788,16 +1893,18 @@ class StoreFeed:
                 "FINDING"), "v2": {"finding": v, "cites": f["cites"]}})
         actions, readable = findings_v2.monitorability(out["coverage"]["verdict"])
         cov = out["coverage"]["verdict"]
-        # each check that could not run, in words (its reason code is the tooltip)
-        gaps = [{"rule": r, "code": g["reason"], "n": g["n"],
+        # each check that could not run, in words: its title leads, its rule and reason code are the tooltip
+        gaps = [{"rule": r, "title": findings_v2.TITLES.get(r, r), "code": g["reason"], "n": g["n"],
                  "text": findings_v2.REASONS.get(g["reason"], (g["reason"],))[0]}
                 for r, c in cov["checks"].items() for g in c["not_checkable"]]
         said = out["summary"].split(": ", 1)[1]
         if gaps:   # "no problems found" only when every check could run
             said = said.replace("no problems found", "nothing found in what could be checked")
+        # the counts too, for the review's plain reasoning line (monitorability stays its tooltip)
         line = {"line": said, "not_checkable": gaps, "monitorability": (
             f"reasoning readable before {readable} of {actions} actions · "
             + ", ".join(f"{k} {n}" for k, n in cov["reasoning"].items())),
+            "reasoning": {"actions": actions, "readable": readable, "forms": cov["reasoning"]},
             **({"task": out["task"]} if "task" in out else {})}
         told = findings_text.said_vs_did(out)   # the run page's first line, as `tracekit last` prints it
         if told:
@@ -1961,11 +2068,11 @@ def shown(feed):
         return [r for r in feed.records if r is not observe.RETRACTED]
 
 
-def mirror_run(why_dir, tenant, run_id, records, reasons=None):
+def mirror_run(why_dir, tenant, run_id, records, reasons=None, wake=None):
     """Import one verified v2 run as a why run under `why_dir` (why.import_v2, from the records only), replacing an
     earlier import of it, so GRAPH, WHY, AGENTS and INFLUENCE work on a store with no why logs; with `records` None (the
     run failed verification), remove its import. A reader sees the old import, the new one or, between the two
-    renames, neither: never part of one."""
+    renames, neither: never part of one. `wake()` then: the why watcher reads it at once, not at its next poll."""
     # lean: the whole run is imported again each time it grows; import only the new records if long runs make it slow
     from .why.import_v2 import _target, import_records
     target = _target(why_dir, run_id, tenant)
@@ -1979,6 +2086,8 @@ def mirror_run(why_dir, tenant, run_id, records, reasons=None):
             _rename(path, target)
     finally:
         shutil.rmtree(stage, True)
+    if wake:
+        wake()
 
 
 def _rename(src, dst):
@@ -2336,11 +2445,7 @@ def main(argv=None):
         return 2
     try:
         prices = a.prices and Prices.load(a.prices)
-        for model in prices.models if prices else ():   # each entry is priced once now: a bad table fails here
-            if not math.isfinite(prices.cost(model, {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 1,
-                                                     "cache_write_tokens": 1})):   # NaN would reach the page's JSON
-                raise ValueError(f"{model}: a price that isn't a finite number")
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError) as e:   # "per": 0 divides by zero
+    except (OSError, ValueError) as e:
         print(f"tracekit view: --prices {a.prices}: {e}", file=sys.stderr)
         return 2
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # a stop runs atexit too: the temp dirs go
@@ -2385,7 +2490,8 @@ def main(argv=None):
         if not (v1 or alone or runs or a.why or (why_dir and os.path.isdir(why_dir))):   # no why logs: the store's own
             why_dir = tempfile.mkdtemp(prefix="tk-view-why-")
             atexit.register(remove_later, why_dir)
-            mirror = functools.partial(mirror_run, why_dir)
+            woken = []   # the why Store, once made: each import wakes its watcher
+            mirror = functools.partial(mirror_run, why_dir, wake=lambda: woken and woken[0].wake())
         if v1:
             ledger, code = observe.ledger_path(a.ledger, a.bundle, "tracekit view")
             if ledger is None:
@@ -2404,7 +2510,9 @@ def main(argv=None):
                     if os.path.isdir(os.path.join(cfg["data_dir"], WHY_DIR)) else "--why"
             feed = None if runs or alone else StoreFeed(cfg, a.log_vkey, mirror,
                                                         dev_content_source() if dev else
-                                                        store_content_source(cfg["data_dir"]) if a.content and a.data_dir else None,
+                                                        store_content_source(cfg["data_dir"])
+                                                        if a.content and a.data_dir and content_allowed(cfg, log_vkey=a.log_vkey)
+                                                        else None,
                                                         dev_analysis() if dev else None, signer)
             if feed:   # FLEET: the verified runs' summaries
                 feed.fleet = fleet.Page(feed, prices, a.prices and os.path.basename(a.prices))
@@ -2419,6 +2527,8 @@ def main(argv=None):
                     ingest=not mirror) \
             if (feed or alone) and why_dir and (a.why or os.path.isdir(why_dir)) else None
         feed = why.out if alone else feed
+        if why and mirror:
+            woken.append(why)
         srv = server(feed, a.host, a.port, token, tls, login, desk, runs, why)
     except BaseException as e:
         if hasattr(feed, "close"):
@@ -2445,7 +2555,7 @@ def main(argv=None):
             if feed.tips.codex and os.path.isdir(feed.tips.codex):   # Codex CLI's sessions too, for the context tip
                 print(f"  tips: Codex CLI's sessions in {feed.tips.codex}, read-only", flush=True)
         if why and mirror:
-            why.watch()
+            why.watch(MIRROR_WATCH_S)   # only this viewer writes its temp dir, and each import wakes the watcher
             print("  graphs: each verified run is drawn as a graph too, from a copy in a temp dir", flush=True)
         elif why:
             why.watch()
