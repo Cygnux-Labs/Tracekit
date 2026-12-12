@@ -261,6 +261,23 @@ class WithoutPyYAML(unittest.TestCase):
             self.assertEqual(yamlmini.load_any(text), {"data_dir": "viewer", "storage": {"postgres": {"dsn_file": "reader.dsn"}}})
             self.assertEqual(yamlmini.load_any("data_dir: viewer\n"), {"data_dir": "viewer"})
 
+    def test_a_leading_byte_order_mark_is_skipped_as_pyyaml_skips_it(self):
+        """A config saved with a BOM read `signer` as the key "\\ufeffsigner" without PyYAML, and `signer` with it."""
+        docs = {"\ufeffsigner: /run/s.sock\nhttp: 127.0.0.1:1\n": {"signer": "/run/s.sock", "http": "127.0.0.1:1"},
+                "\ufeff- a\n- b\n": ["a", "b"], '\ufeff{"a": 1}': {"a": 1}, "\ufeff# a comment\nk: v\n": {"k": "v"}}
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        for text, value in docs.items():
+            with self.subTest(text=text):
+                if not text.startswith('\ufeff{'):   # a JSON document is load_any's, as without a BOM
+                    self.assertEqual(yamlmini.loads(text), value)
+                with mock.patch.dict("sys.modules", {"yaml": None}):
+                    self.assertEqual(yamlmini.load_any(text), value)
+                if yaml is not None:
+                    self.assertEqual(yaml.safe_load(text), value)
+
     def test_yes_no_on_off_read_as_booleans_as_pyyaml_reads_them(self):
         """`show_reasoning: no` read as the string "no" without PyYAML, and False with it."""
         words = [w for v in ("true", "false", "yes", "no", "on", "off", "y", "n") for w in (v, v.capitalize(), v.upper())]
