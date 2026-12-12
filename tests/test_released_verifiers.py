@@ -263,11 +263,20 @@ class Released(Signed):
         cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
         cases["what the hook saw change around a call"] = (self.export(self.workspace_run()), "1.4.0")
         cases["a held call the app's own prompt allowed"] = (self.export(self.harness_run()), "1.4.0")
+        log = Log(os.path.join(self.dir, "joined-approval"))
+        self.addCleanup(log.store.close)
+        joined, joined_trust = os.path.join(self.dir, "joined-approval.tkb"), os.path.join(self.dir, "joined-approval.trust.json")
+        from test_bundle_v2 import joined_approval_bundle
+        joined_approval_bundle(log, joined)
+        with open(joined_trust, "w") as f:
+            json.dump(trust_config(), f)
+        cases["a joined retry"] = ((joined, joined_trust), "1.4.0")
         cases["a labelled held call the app's own prompt allowed"] = (self.labelled_harness_run(), "1.9.0")
         cases["the hook's account of an outage"] = (self.export(self.spool_run()), "1.4.0")
         # a release older than the row of an ext name reports that name on a `not interpreted` warning in its line's place
         read_from = {name: next(v for v, row in VERSIONS.items() if ext in row.get("ext", ()))
                      for name, ext in (("approval decision", "approval.decision"),
+                                       ("joined approvals", "approval.joined"),
                                        ("workspace effects", "workspace.effect"),
                                        ("app approvals", "approval.harness"), ("signer outages", "spool.window"),
                                        ("otel import", "otel"))}

@@ -1003,6 +1003,22 @@ class Agreement(SignerBundles):
                 self.assertEqual([c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "app approvals"], [line])
                 self.assertEqual(line["status"], "pass" if name in ("as the signer writes it", "beside a gap") else "warn")
 
+    def test_both_verifiers_read_ext_approval_joined_alike(self):
+        import test_bundle_v2 as b
+        trust = os.path.join(self.d, "joined-trust.json")
+        with open(trust, "w") as f:
+            json.dump(b.trust_config(), f)
+        for name, kw in b.JOINED_APPROVALS.items():
+            with self.subTest(name):
+                log = b.Log(os.path.join(self.d, f"joined-{uuid.uuid4().hex}"))
+                self.addCleanup(log.store.close)
+                bundle = b.joined_approval_bundle(log, os.path.join(self.d, f"joined-{uuid.uuid4().hex}.tkb"), **kw)
+                _, rep = self.agree(bundle, trust)
+                [line] = [c for c in rep.checks if c["check"] == "joined approvals"]
+                [theirs] = [c for c in ts_verify(bundle, trust)["checks"] if c["check"] == "joined approvals"]
+                self.assertEqual(theirs, line)
+                self.assertEqual(line["status"], "pass" if name == "as the signer writes it" else "warn")
+
     def test_both_verifiers_read_ext_spool_alike(self):
         import test_bundle_v2 as b   # the hook's account of an outage as the signer writes it, and in each way it fails
         trust = os.path.join(self.d, "spool-trust.json")

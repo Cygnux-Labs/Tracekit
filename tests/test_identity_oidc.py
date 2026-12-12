@@ -197,8 +197,8 @@ class TestSigner(unittest.TestCase):
         self.addCleanup(c.close)
         return c
 
-    def ask(self, run, tcid):
-        run.decide(tcid, "pay", {"amount": 5})
+    def ask(self, run, tcid, amount=5):
+        run.decide(tcid, "pay", {"amount": amount})
         return run.call("approval_request", tool_call_id=tcid)["approval_id"]
 
     def decide(self, c, aid, **kw):
@@ -215,7 +215,8 @@ class TestSigner(unittest.TestCase):
         run = app.run("agent", principal_token=end_user)
         self.assertEqual((run.registered["principal"], run.registered["principal_attested"]),
                          ("corp/bob@corp.example", True))
-        aids = [self.ask(run, f"tc-{i}") for i in range(4)]
+        aids = [self.ask(run, f"tc-{i}", amount=5 + i) for i in range(2)]
+        self.assertNotEqual(*aids)
         # the run's principal, as an approver or under break glass, never answers its run's calls
         bob = self.client("u-bob", ["approvers", "oncall"])
         self.forbidden(bob, aids[0], "run's principal", reason="urgent")

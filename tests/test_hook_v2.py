@@ -1874,8 +1874,8 @@ class HeldCalls(unittest.TestCase):
         os.environ["TRACEKIT_DEV_GRACE"] = "0.2"   # the dev signer started next makes a closed run final 0.2 s after
         self.start()
         aid = self.held(self.UPLOAD, "t1")
-        early = self.held(self.UPLOAD, "t2")   # the agent retries before the person answered: held again
-        self.assertNotEqual(early, aid)
+        early = self.held(self.UPLOAD, "t2")   # the agent retries before the person answered: same hold
+        self.assertEqual(early, aid)
         # #510: the dev signer's self-approval counts, and the line says so (an agent read "dev mode only" as "may not")
         self.assertEqual(self.approvals("approve", aid), f"approved: {aid}, by you. It counts: the dev signer runs as "
                          "your own user and can't tell you from your agent, so it records this as self-approved, and "
@@ -1906,6 +1906,45 @@ class HeldCalls(unittest.TestCase):
         export(store, "default", run.run_id, text + "\n" + checkpoint.sign(text, ORIGIN, LOG_SECRET), out)
         rep, code = v2.verify(out, trust)
         self.assertEqual((code, rep.integrity), (0, "VERIFIED"), rep.checks)
+
+    def test_a_joined_retry_does_not_open_its_own_native_prompt(self):
+        self.start()
+        code, out, err = self.hook_output("t1", permission_mode="default")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        [hold] = [e["data"]["approval_id"] for e in self.events() if e["type"] == "approval.request"]
+        code, out, err = self.hook_output("t2", permission_mode="default")
+        self.assertEqual(code, 2, err)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn(hold, err)
+
+    def hook_output(self, tid, **more):
+        hook = self.hook("PreToolUse", wait=False, tool_name="Bash",
+                         tool_input={"command": self.UPLOAD}, tool_use_id=tid, **more)
+        hook.stdin = None
+        out, err = hook.communicate(timeout=60)
+        return hook.returncode, out, err
+
+    def test_a_waiting_retry_uses_the_approval_the_person_sees(self):
+        self.start()
+        aid = self.held(self.UPLOAD, "t1")
+        with mock.patch.dict(os.environ, {claude_code.WAIT_ENV: "15"}):
+            hook = self.hook("PreToolUse", wait=False, tool_name="Bash",
+                             tool_input={"command": self.UPLOAD}, tool_use_id="t2")
+            hook.stdin = None
+            try:
+                self.assertIn(f"waiting for approval {aid}", hook.stderr.readline())
+                self.approvals("approve", aid)
+                out, err = hook.communicate(timeout=8)
+                self.assertEqual(hook.returncode, 0, err)
+                self.assertIn("you approved it", out)
+                self.assertEqual(self.post(self.UPLOAD, "t2"), (0, ""))
+                self.assertEqual([e["data"]["approval_id"] for e in self.events()
+                                  if e["type"] == "approval.consumed"], [aid])
+            finally:
+                if hook.poll() is None:
+                    hook.kill()
+                hook.communicate()
 
     def test_an_approved_retry_that_rewords_its_description_runs_the_approved_call(self):
         """#509: Claude Code's Bash input carries a free-text `description`, which the model rewords on a retry, and the
@@ -2216,7 +2255,7 @@ class HeldCalls(unittest.TestCase):
         code, _, err = self.pre(f"tracekit approvals approve {aid}", "t2")
         self.assertEqual(code, 2)
         self.assertIn("TK-D012", err)
-        self.assertNotEqual(self.held(self.UPLOAD, "t3"), aid)
+        self.assertEqual(self.held(self.UPLOAD, "t3"), aid)
 
 
 class InitV2(unittest.TestCase):

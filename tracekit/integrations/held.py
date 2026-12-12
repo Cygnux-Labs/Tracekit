@@ -5,7 +5,7 @@ approval with a T2 executor), the call runs those, not the ones the caller holds
 A signer that cannot be reached when a call is decided: the call runs unrecorded if register_run's `fail_modes` say
 `open` for the adapter's class, else it is refused. Any other failure to decide or approve refuses the call. A failure
 to record an outcome warns and changes nothing the caller sees. An approval no one answered by the end of the wait, or
-whose wait the framework cancelled (its own timeout), is withdrawn (approval_abandon), so no one can answer it later.
+whose wait the framework cancelled (its own timeout), is withdrawn (approval_abandon) if it has no joined retries.
 """
 import asyncio
 import itertools
@@ -65,7 +65,7 @@ class HeldCalls:
                     state, escalated = w["state"], w.get("escalated", False)
             except (RPCError, SignerUnavailable) as e:   # once the policy asked, no fail mode applies
                 state = f"{type(e).__name__}: {e}"
-            except asyncio.CancelledError:   # the framework stopped waiting (its own timeout): so does the approval
+            except asyncio.CancelledError:   # withdraw the hold if this call is the only one that asked for it
                 if hint is None:   # cancelled while the approval was being opened
                     try:
                         hint = (await request)["approval_id"]
@@ -77,9 +77,10 @@ class HeldCalls:
                 return (f"an agent approver escalated the call to people and no one answered within {self.wait_s:g} "
                         f"s, so it did not run; once a person approves it, try again: {refusal(d, hint)}"), d, args
             if state == "requested":
-                await self._abandon(hint, f"no answer within the caller's {self.wait_s:g} s wait")
-                return (f"no one approved the call within {self.wait_s:g} s, so it did not run and its approval was "
-                        f"withdrawn; ask a person to approve it, then try again: {refusal(d, hint)}"), d, args
+                withdrawn = await self._abandon(hint, f"no answer within the caller's {self.wait_s:g} s wait")
+                status = " and its approval was withdrawn" if withdrawn else ""
+                return (f"no one approved the call within {self.wait_s:g} s, so it did not run{status}; "
+                        f"ask a person to approve it, then try again: {refusal(d, hint)}"), d, args
             if state != "approved":
                 return f"approval {state}; {refusal(d, hint)}", d, args
         # every call, allowed or approved: approval_consume is the signer's last word before it runs
@@ -93,13 +94,14 @@ class HeldCalls:
         return None, d, c.get("args", args)
 
     async def _abandon(self, approval_id, reason):
-        """Withdraw an approval the call no longer waits for; a failure warns (it then expires with the run)."""
+        """Try to withdraw the hold and report whether the signer expired it."""
         if approval_id is None:
-            return
+            return False
         try:
-            await self._rpc("approval_abandon", approval_id=approval_id, reason=reason)
+            return (await self._rpc("approval_abandon", approval_id=approval_id, reason=reason)).get("state") == "expired"
         except (RPCError, SignerUnavailable) as e:
             warnings.warn(f"tracekit: approval {approval_id} not withdrawn: {e}", stacklevel=2)
+            return False
 
     async def _complete(self, call_id, req, **outcome):
         """Record the outcome; a failure to record warns and leaves the call's result or exception as it was."""

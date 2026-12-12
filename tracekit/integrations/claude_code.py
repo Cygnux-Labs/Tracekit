@@ -1298,7 +1298,11 @@ def _pre(client, p, sid, tid, end=None):
                                       f"{see_it}; take it back before it runs with `{bang}{cmd} revoke {aid}`.",
                                       "wait as the first line says, then make the identical call again; if it is "
                                       "held again, tell the person and pass on what it says."))
-            if _may_ask(client, p):   # Claude Code's own prompt; the person's answer reaches the signer only as _post says
+            own = False
+            if _may_ask(client, p):
+                with contextlib.suppress(RPCError, SignerUnavailable):
+                    own = run.call("call_state", tool_call_id=tid).get("approval_id") == aid
+            if own:   # only the call that opened the hold reaches Claude Code's prompt; joined retries stay blocked on it
                 ask = (f"Your agent wants to run {_what(tool, args)}: {_why(d)}. Allow?\n"
                        f"Allowing records it as allowed by you in Claude Code. {_see(f'#approval={aid}')}")
                 keep(approval_id=aid, prompted=True, said=_what(tool, args), asked=_digest(ask),

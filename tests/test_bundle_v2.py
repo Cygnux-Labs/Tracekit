@@ -180,6 +180,43 @@ def approval_decision_bundle(log, out, name="d1", decision_tcid="t1", decision_a
     return out
 
 
+def joined_approval_bundle(log, out, *, source="signer", approval_id="apr-1", decision_id="d1",
+                           decision_tcid="tc-2", decision_attempt=1, decision_tool="Bash",
+                           decision="ask", decision_after=False):
+    """Export a joined retry and the earlier request and ask it must match; kwargs make signer-invalid shapes."""
+    log.epoch(KEY1)
+    log.register()
+    expiry, phash, args = "2026-10-10T12:00:00.000000Z", "sha256:" + "a" * 64, "hmac-sha256:" + "b" * 64
+    binding = {"v": 1, "approval_id": "apr-1", "tenant": "acme", "run_id": "run-a", "tool_call_id": "tc-1",
+               "attempt": 0, "tool": "Bash", "args_commitment": args, "args_source": "parsed", "policy_hash": phash,
+               "nonce": "c" * 32, "expires_at": expiry}
+    request = ("approval.request", {"approval_id": "apr-1", "policy_hash": phash, "rule_ids": ["PAY"],
+                                    "expires_at": expiry, "requester": "uid:1", "decision_id": "d0",
+                                    "binding": binding, "binding_digest": "sha256:" + "d" * 64}, {})
+    original = ("policy.decision", {"tool_use_id": "tc-1", "decision_id": "d0", "decision": "ask",
+                                    "tool": "Bash", "rule_ids": ["PAY"]}, {"tool_call_id": "tc-1", "attempt": 0})
+    ask = ("policy.decision", {"tool_use_id": decision_tcid, "decision_id": "d1", "decision": decision,
+                                "tool": decision_tool, "rule_ids": ["PAY"]},
+           {"tool_call_id": decision_tcid, "attempt": decision_attempt})
+    joined = ("ext", {"name": "approval.joined", "approval_id": approval_id, "decision_id": decision_id},
+              {"source": source, "tool_call_id": "tc-2", "attempt": 1})
+    if decision_id is None:
+        joined[1].pop("decision_id")
+    for typ, data, fields in (original, request, joined, ask) if decision_after else (original, request, ask, joined):
+        log.add(typ, data, **fields)
+    log.final()
+    export(log.store, "acme", "run-a", log.note(), out)
+    return out
+
+
+JOINED_APPROVALS = {"as the signer writes it": {}, "a hook record": {"source": "hook"},
+                    "an unknown approval": {"approval_id": "apr-2"},
+                    "the decision after the join": {"decision_after": True}, "an allow": {"decision": "allow"},
+                    "another call id": {"decision_tcid": "tc-3"},
+                    "another attempt": {"decision_attempt": 2}, "another tool": {"decision_tool": "Read"},
+                    "a number decision id": {"decision_id": 1}, "no decision id": {"decision_id": None}}
+
+
 def workspace_change(op="modified", size=7, digest=True):
     c = {"op": op, "path_commitment": "hmac-sha256:" + "a1" * 32, "size": size}
     return {**c, "digest_commitment": "hmac-sha256:" + "b2" * 32} if digest else c
@@ -1925,6 +1962,17 @@ class TestExt(Case):
                                                                  os.path.join(self.d, f"a{random.random()}.tkb"), **kw))
                 self.assertEqual((code, next(c["status"] for c in rep.checks if c["check"] == "approval decision")),
                                  (0, "warn" if kw else "pass"))
+
+    def test_joined_approvals_need_the_earlier_request_and_retry_decision(self):
+        for name, kw in JOINED_APPROVALS.items():
+            with self.subTest(name):
+                out = joined_approval_bundle(self.log(f"joined-{random.random()}"),
+                                             os.path.join(self.d, f"j{random.random()}.tkb"), **kw)
+                manifest = json.loads(v2.read_zip(out)["manifest.json"])
+                self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
+                rep, code = self.verify(out)
+                [line] = [c for c in rep.checks if c["check"] == "joined approvals"]
+                self.assertEqual((code, line["status"]), (0, "pass" if not kw else "warn"), line)
 
     def test_a_workspace_effect_is_read_as_the_hooks_word(self):
         """ext.workspace.effect (1.9.0): what the hook saw change around a call. It needs only the ext slot (1.4.0) to

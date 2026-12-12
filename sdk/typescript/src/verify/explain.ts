@@ -310,6 +310,12 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
     warn: "A record carries an app approval where or how the signer never writes one. The record verified like every "
       + "other.",
   },
+  "joined approvals": {
+    pass: "Each retry names the hold it joined and its own earlier ask; one answer covers them all. Only a consume "
+      + "shows which attempt ran.",
+    warn: "A record says a retry joined an approval where the signer never writes one. The record verified like every "
+      + "other.",
+  },
   "otel import": {
     pass: "What an OpenTelemetry import recorded of the application's agent tree: which span began under which and which "
       + "agent each call was reported in. The application's word (tier T3), not checked for truth.",

@@ -106,10 +106,12 @@ def _call_id(r: Dict[str, Any]) -> Optional[str]:
     return d.get("tool_use_id") or (d.get("binding") or {}).get("tool_call_id") or e.get("tool_call_id")
 
 
-def held_calls(recs: List[Dict[str, Any]]):
+def held_calls(recs: List[Dict[str, Any]], *, joins=None):
     """(folds, owners) of a run's records. owners: approval_id -> the run_seq of the decision its request was for (the
     latest decision under the request's call id and attempt). folds: run_seq -> the held call's run_seq, for each decision
-    that is the held call's retry with its own id (LangGraph's resume). A consume whose ext.approval.decision names a
+    that belongs to an existing hold. A signer-written join folds an ask that has no result or used the approval
+    before its result. When given, joins receives retry -> original hold even for retries that ran without consuming.
+    For earlier records without explicit joins, a consume whose ext.approval.decision names a
     decision (format 1.8) folds it when it is an ask of the held call's tool and tool_call_id (a later attempt included),
     recorded after the held call and before the consume, and the consume is under that decision's own call and attempt;
     another name, or one the bundle doesn't hold there, is a call of its own. Without the name a consume gives a call id
@@ -120,6 +122,7 @@ def held_calls(recs: List[Dict[str, Any]]):
     decs, owners, mism, cons = {}, {}, {}, {}   # (id, attempt) -> its decisions; approval_id -> (its owner, key)
     named = {}                                  # approval_id -> (decision_id, the consume's run_seq, its key)
     dec_by_id = {}                              # decision_id -> (run_seq, key, tool, decision)
+    joined, results = [], {}
     for r in recs:
         e, t, d = r["event"], r["event"]["type"], r["event"]["data"]
         key = (_call_id(r), e.get("attempt"))
@@ -136,6 +139,12 @@ def held_calls(recs: List[Dict[str, Any]]):
             ext = e.get("ext") if isinstance(e.get("ext"), dict) else {}
             if isinstance(ext.get("approval.decision"), str):
                 named.setdefault(d.get("approval_id"), []).append((ext["approval.decision"], e["run_seq"], key))
+        elif t == "ext" and e.get("source") == "signer" and d.get("name") == "approval.joined" \
+                and isinstance(d.get("approval_id"), str) and d["approval_id"] in owners \
+                and isinstance(d.get("decision_id"), str):
+            joined.append((d["approval_id"], d["decision_id"], e["run_seq"], key))
+        elif t == "tool.result" and d.get("decision_id"):
+            results.setdefault(d["decision_id"], e["run_seq"])
     folds, own = {}, {o[0][0] for o in owners.values()}
     for aid, ((h, tool, _), key) in owners.items():
         if aid in named:   # the consume names its decision (format 1.8): the named ask folds; another kind stays visible
@@ -151,6 +160,19 @@ def held_calls(recs: List[Dict[str, Any]]):
             if seq > h and decision == "ask" and dtool == tool and seq not in own and mism.get(aid, -1) < seq \
                     and any(c > seq and k == key for c, k in cons.get(aid, ())):
                 folds[seq] = h
+    for aid, did, join_seq, key in joined:
+        seq, dkey, tool, decision = dec_by_id.get(did, (None, None, None, None))
+        (held, held_tool, _), _ = owners[aid]
+        if seq is None or seq >= join_seq or seq in own \
+                or dkey != key or decision != "ask" or tool != held_tool:
+            continue
+        if joins is not None:
+            joins[seq] = held
+        if did not in results or any(cdid == did and ckey == key and join_seq < cseq < results[did]
+                                     for cdid, cseq, ckey in named.get(aid, ())):
+            folds[seq] = held
+        else:
+            folds.pop(seq, None)
     return folds, {aid: o[0][0] for aid, o in owners.items()}
 
 
@@ -166,8 +188,10 @@ def _calls(recs: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
     cur: Dict[tuple, int] = {}   # (id, attempt) -> its latest call
     replaced = set()   # calls a later decision under their id and attempt replaced: dropped at the end if never run
     asked: Dict[str, str] = {}   # approval id -> its call (a later approval record may not name the call)
-    folds, owners = held_calls(recs)
+    joins = {}
+    folds, owners = held_calls(recs, joins=joins)
     appr, used, decs, did = {}, set(), {}, {}   # call (run_seq) -> its approval; calls whose approval was used;
+    joined_decisions = {}
     for r in recs:                               # (id, attempt) -> calls; decision_id -> its call
         e, t, d = r["event"], r["event"]["type"], r["event"]["data"]
         aid, tid = d.get("approval_id"), _call_id(r)
@@ -178,7 +202,10 @@ def _calls(recs: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
                 replaced.add(cur[key])
             replaced.discard(seq)   # a decision folded into a replaced held call makes it the latest again
             cur[key] = seq
-            calls[seq] = {"decision": r, "seq": seq}
+            if seq != e["run_seq"] and e["run_seq"] in joins:
+                joined_decisions[d["decision_id"]] = r
+            else:
+                calls[seq] = {"decision": r, "seq": seq}
             decs.setdefault(key, []).append((seq, d["decision"]))
         elif t == "tool.result" and (key := (tid, e.get("attempt"))) in cur:
             # the decision it completes, as the signer signed it (any open decision: a deny or a hold nobody answered
@@ -187,17 +214,20 @@ def _calls(recs: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
                 (s for s, dec in reversed(decs.get((tid, e.get("attempt")), ())) if dec in ("allow", "flag") or s in used), None)
             if ran in calls:
                 calls[ran]["result"] = r
+                if d.get("decision_id") in joined_decisions:
+                    calls[ran]["decision"] = joined_decisions[d["decision_id"]]
         elif t == "approval" and aid in owners:
             appr[owners[aid]] = {k: d.get(k) for k in ("decision", "approver", "self_approved")}
         elif t == "approval.request":
             asked[aid] = (d.get("binding") or {}).get("tool_call_id")
         elif t == "approval.consumed" and aid in owners:
             held, retry = asked.get(aid), e.get("tool_call_id")
-            if retry == held:
+            retry_seq = cur.get((retry, e.get("attempt")))
+            if retry == held or retry_seq == owners[aid]:
                 used.add(owners[aid])
-            elif (retry, e.get("attempt")) in cur and appr.get(owners[aid]):
-                used.add(cur[retry, e.get("attempt")])
-                appr[cur[retry, e.get("attempt")]] = {**appr[owners[aid]], "retry_of": held}
+            elif retry_seq is not None and retry_seq not in joins and appr.get(owners[aid]):
+                used.add(retry_seq)
+                appr[retry_seq] = {**appr[owners[aid]], "retry_of": held}
                 appr[owners[aid]]["ran_by"] = retry
         elif t in ("approval.expired", "approval.abandoned", "approval.revoked") and aid in owners:
             if (appr.get(owners[aid]) or {}).get("decision") in (None, "approve"):
