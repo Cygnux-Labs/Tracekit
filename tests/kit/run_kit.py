@@ -7,8 +7,8 @@
 The command runs once per case with {bundle} and {trust} replaced by absolute paths. It prints its report as JSON,
 {"exit_code", "integrity", "assurance", "checks": [{"check", "status"}, ...]}, and exits with that exit code. A case
 passes when the verifier gives its exit code and verdict, its assurance level when the bundle verifies, and as its first
-failed check one the case lists; on an `addon` case UNVERIFIABLE (exit 2) passes too, and on a case that `needs` a
-format version above --format-version (the newest row of the format's version table the verifier implements) only
+failed check one the case lists, and with each check a `warns` case lists as a warning; on an `addon` case
+UNVERIFIABLE (exit 2) passes too, and on a case that `needs` a format version above --format-version (the newest row of the format's version table the verifier implements) only
 UNVERIFIABLE does. No report text is compared. Cases marked `proposed` hold a rule the format text doesn't state yet:
 they are scored and listed, and fail the run only with --proposed. Exit 0 when every other case passes."""
 import argparse
@@ -41,17 +41,24 @@ def version(v):
     return tuple(int(x) for x in v.split("."))
 
 
+def read(out):
+    """What a verifier's report `out` (the JSON above) says: {exit, verdict, level, failed, warned}."""
+    checks = out.get("checks") or []
+    return {"exit": out["exit_code"], "verdict": verdict(out["integrity"]),
+            "level": out["assurance"].split(";")[0].strip() if out["exit_code"] == 0 else None,
+            "failed": [c["check"] for c in checks if c.get("status") == "fail"],
+            "warned": [c["check"] for c in checks if c.get("status") == "warn"]}
+
+
 def run(cmd, bundle, trust):
-    """What the verifier says: {exit, verdict, level, failed}, or {error}."""
+    """What the verifier says (read), or {error}."""
     argv = [a.replace("{bundle}", bundle).replace("{trust}", trust) for a in cmd]
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=300)
         out = json.loads(p.stdout)
         if out["exit_code"] != p.returncode:
             return {"error": f"exit {p.returncode}, but the report says {out['exit_code']}"}
-        return {"exit": p.returncode, "verdict": verdict(out["integrity"]),
-                "level": out["assurance"].split(";")[0].strip() if p.returncode == 0 else None,
-                "failed": [c["check"] for c in out.get("checks") or [] if c.get("status") == "fail"]}
+        return read(out)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as e:
         return {"error": f"{type(e).__name__}: {e}"[:300]}
 
@@ -73,6 +80,8 @@ def score(case, got, implements=None):
         return False, f"want {want}, got {have}"
     if case["failed_check"] and (not got["failed"] or got["failed"][0] not in case["failed_check"]):
         return False, f"first failed check {got['failed'][:1]}, want one of {case['failed_check']}"
+    if case.get("warns") and not set(case["warns"]) <= set(got["warned"]):
+        return False, f"warned {got['warned']}, want {case['warns']}"
     return True, "as ruled"
 
 

@@ -105,8 +105,9 @@ VERSIONS = {
     # them from the hook's spool call, after the gap the skipped client_seq values make); otel, what an OTLP import
     # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
     # signed records; constraint.lifted: a later prompt of the person ended a live constraint (the signer writes it from
-    # the hook's constraint_lift)
-    "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
+    # the hook's constraint_lift); run.registered.parent_link: the open call of another run that started this one
+    # (observed, ambiguous or claimed), without that run's token
+    "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"], "run.registered": ["parent_link"]}, "values": {},
               "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
               "otel", "constraint.lifted"]},
 }
