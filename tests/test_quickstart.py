@@ -62,11 +62,17 @@ class Quickstart(unittest.TestCase):
     def approve_when_asked(self, aid):
         self.assertIn("approved: ", self.sh(self.tracekit, "approvals", "approve", aid).stdout)
 
-    def last(self):
-        """Step 3; its time."""
+    def last(self, gap=None):
+        """Step 3; its time. `gap`: the kind of the one signed gap the run must hold, else it holds none."""
         t = time.monotonic()
         out = self.sh(self.tracekit, "last").stdout
-        self.assertRegex(out, r"\nVERIFIED: (\d+ tool calls? in |no tool calls recorded; )?\d+ signed records, none changed")
+        if gap:
+            self.assertRegex(out, r"\nVERIFIED WITH GAPS: \d+ tool calls? in \d+ signed records, none changed after "
+                                  r"signing; 1 signed gap")
+            self.assertIn(f"{gap} 1", self.sh(self.tracekit, "last", "--detail").stdout)
+        else:
+            self.assertRegex(out, r"\nVERIFIED: (\d+ tool calls? in |no tool calls recorded; )?\d+ signed records, "
+                                  r"none changed")
         self.assertIn("\nNOT PROOF AGAINST THE AGENT: ", out)   # a dev signer
         self.assertIn("next: tracekit view --dev", out)
         return time.monotonic() - t
@@ -125,7 +131,7 @@ class Quickstart(unittest.TestCase):
         self.assertEqual(self.hook("PreToolUse", "c4", tool_name="Bash", tool_input=HELD), 0)
         self.assertEqual(self.hook("PostToolUse", "c4", tool_name="Bash", tool_input=HELD, tool_response={}), 0)
         self.assertEqual(self.hook("SessionEnd", reason="exit"), 0)
-        self.last()
+        self.last(gap="tailer_lost")   # these payloads name no transcript: the run says its model text is missing
 
 
 if __name__ == "__main__":
