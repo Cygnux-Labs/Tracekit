@@ -635,7 +635,9 @@ to, or with the plugin enabled in the user's settings (unless they set it; `--no
 `tracekit uninstall` removes it again while it's still `true`): without it Claude Code keeps the model's thinking
 only sealed. For headless runs pass `claude -p --thinking-display summarized`. `tracekit analyze --v2`
 ([findings](findings.md#v2-runs-what-was-asked-said-and-done-tracekit-analyze---v2)) and `tracekit view --dev` read
-them. **Codex, Gemini CLI, Qwen Code, Cursor and Crush:** each v2 hook first records what the model said since the
+them. A Claude Code session Tracekit joins late (its first hook event is no SessionStart) is read from its transcript's
+first line, after a "nothing lost" gap that marks where tracing started ([limits](limits.md#signer-and-capture)).
+**Codex, Gemini CLI, Qwen Code, Cursor and Crush:** each v2 hook first records what the model said since the
 session's last hook: Codex's reasoning summaries (and the sealed `encrypted_content`), messages and tool calls from its
 rollout file, linked to the calls by `call_id` (Code Mode's `exec` fires no hook: each call its JavaScript made is linked by
 its `exec-<uuid>` id to Codex's own record of the call, its `item_completed` item in the rollout, with no message of its own: the `exec` script isn't parsed and the call's arguments aren't compared against it, so a script that builds a command at run time is linked the same way), and each response's token usage, from the `token_usage_record` that
