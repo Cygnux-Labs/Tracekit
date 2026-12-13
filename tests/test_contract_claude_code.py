@@ -196,6 +196,11 @@ def failing(method, exc):
     return mock.patch.object(Client, "call", call)
 
 
+def _gaps(evs):
+    """The run's gaps but the tailer_lost these payloads get: they name no transcript, so no tailer starts."""
+    return [e["data"].get("kind") for e in evs if "gap" in e["type"] and e["data"].get("kind") != "tailer_lost"]
+
+
 class TestHookOnRealSigner(ac.OnReal, unittest.TestCase):
     def setUp(self):
         ac.RAN.clear()
@@ -218,7 +223,7 @@ class TestHookOnRealSigner(ac.OnReal, unittest.TestCase):
         evs = self.events(self.d.run())
         types = [e["type"] for e in evs]
         self.assertEqual((types.count("policy.decision"), types.count("tool.result")), (101, 101))
-        self.assertFalse([t for t in types if "gap" in t], types)
+        self.assertFalse(_gaps(evs), types)
 
     def test_a_subagents_calls_are_signed_with_its_agent_id(self):
         """Claude Code 2.1.316's hook input: a main session's call carries no agent_id; a Task-tool subagent's carries
@@ -322,9 +327,10 @@ class TestHookOnRealSigner(ac.OnReal, unittest.TestCase):
             for t in threads:
                 t.join(60)
         self.assertEqual(codes, [0] * 2 * n)
-        types = [e["type"] for e in self.events(self.d.run())]
+        evs = self.events(self.d.run())
+        types = [e["type"] for e in evs]
         self.assertEqual((types.count("policy.decision"), types.count("tool.result")), (n, n))
-        self.assertFalse([t for t in types if "gap" in t], types)
+        self.assertFalse(_gaps(evs), types)
 
     def test_a_rate_limited_hook_waits_its_turn(self):
         # dev mode: the tailer reading a long transcript spends the agent uid's event rate, which the hooks share
@@ -333,10 +339,11 @@ class TestHookOnRealSigner(ac.OnReal, unittest.TestCase):
         for i in range(3):
             self.assertEqual(self.pre(tcid=f"t{i}"), (0, ""))
             self.assertEqual(self.d.hook("PostToolUse", f"t{i}", "echo", {"text": "x"}, tool_response="x"), (0, ""))
-        types = [e["type"] for e in self.events(self.d.run())]
+        evs = self.events(self.d.run())
+        types = [e["type"] for e in evs]
         self.assertEqual((types.count("input.observed"), types.count("policy.decision"), types.count("tool.result")),
                          (1, 3, 3))
-        self.assertFalse([t for t in types if "gap" in t], types)
+        self.assertFalse(_gaps(evs), types)
 
     def test_a_stop_marker_the_signer_refuses_is_only_missing(self):
         """The hook's end-of-turn marker at Stop (#835 review, round 4) never blocks: one the signer refuses is just
