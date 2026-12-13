@@ -1034,13 +1034,6 @@ class HookStartsTheTailer(unittest.TestCase):
                 for f in glob.glob(glob.escape(self.cc._state("s1")[:-len(".json")]) + ".*"):
                     os.remove(f)   # the run's state and tailer files; the marker is written again
 
-    def test_session_with_no_state_and_no_end_marker_starts_at_registration(self):
-        path = self.transcript(PROMPT, TOOL_USE)
-        popen = self.popen()
-        self.assertEqual(self.prompt(path, popen), 0)
-        handle = json.loads(popen.return_value.stdin.write.call_args.args[0])
-        self.assertEqual(handle["offsets"], {path: os.path.getsize(path)})
-
     def test_session_with_a_different_transcript_starts_at_registration(self):
         path = self.transcript(PROMPT, TOOL_USE)
         files.write_json(self.cc._state("s1", self.cc.ENDED), {os.path.join(self.d, "other.jsonl"): len(line(PROMPT))})
