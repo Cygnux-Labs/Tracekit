@@ -1359,7 +1359,7 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
     the PR head's short commit SHA) with the bounded failure reason inside a dynamically fenced code block,
     **withholds** the unverified `summary`, and exits non-zero so the check fails closed. When verification passes, the
     comment records the verified head short SHA and keeps `proof.md`'s own `"an author-side summary, not evidence"`
-    line at the top of the posted summary.
+    line at the top of the posted summary; a summary whose first line isn't that lead gets it added above.
   - **Self-owned comment upsert**: `action.yml` uses `gh api --paginate --slurp` (no extra dependencies; `--slurp`
     needs a recent `gh` CLI, which is preinstalled on GitHub-hosted runners) and only patches a comment authored by
     `github-actions[bot]` whose first line is `<!-- tracekit-proof-ci -->`; human comments (including manually posted
