@@ -392,6 +392,10 @@ class FakeSigner:
                     "run_seq": self._append(run, "run.closing", {"reason": req.get("reason")})}
         return self._call("close_run", req, handle)
 
+    def tailer_lost(self, req):
+        return self._call("tailer_lost", req, lambda req: {"run_seq": self._append(self._run(req), "capture.gap", {
+            "kind": "tailer_lost", "reason": f"{req['reason']} (at transcript offset {req['offset']})"})})
+
     def status(self, req):
         return self._call("status", req, lambda req: {
             "rpc_version": rpc_schema.RPC_VERSION, "signer": {"name": "tracekit.testing.FakeSigner", "version": __version__},

@@ -353,7 +353,9 @@ class RealSigner(unittest.TestCase):
 
     def test_a_session_as_the_person_sees_it(self):
         from tracekit.signer import notice
-        self.assertEqual(self.hook("SessionStart", source="startup"), (0, None))
+        tx = os.path.join(self.dir, "t.jsonl")   # as Claude Code names it: a run with no transcript has a tailer_lost gap
+        open(tx, "w").close()
+        self.assertEqual(self.hook("SessionStart", source="startup", transcript_path=tx), (0, None))
         home = autospawn.data_dir()
         for _ in range(notice.VIEW_START_S * 10 + 50):   # the dev signer starts its viewer in the background
             if notice.view_base(home):
@@ -442,7 +444,8 @@ class RealSigner(unittest.TestCase):
         from tracekit.sdk.client import Client, RunHandle
         with open(_state("s1")) as f:
             events = RunHandle(Client(), json.load(f)).call("read")["events"]
-        self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")], [])
+        self.assertEqual([e["data"].get("name") or e["data"].get("kind") for e in events if e["type"] in ("ext", "capture.gap")
+                          and e["data"].get("kind") != "tailer_lost"], [])   # no transcript named: no tailer
         self.assertIn("approval.request", [e["type"] for e in events])   # held for a Tracekit approval, as before
 
     def session_end_events(self, transcript=None, results=None):
@@ -505,11 +508,11 @@ class RealSigner(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
                 events = self.session_end_events(transcript)
-                # a transcript that never appears is a tailer_lost gap too, sent by the tailer (only a named transcript
-                # starts one) once it sees the session end, within a second: whether it lands before this read is the
+                # no transcript named is a tailer_lost gap from the hook; one that never appears is one too, sent by
+                # the tailer once it sees the session end, within a second: whether it lands before this read is the
                 # tailer's timing, not what the test asserts
                 self.assertEqual([e["data"]["kind"] for e in events
-                                  if e["type"] == "capture.gap" and (transcript is None or e["data"]["kind"] != "tailer_lost")],
+                                  if e["type"] == "capture.gap" and e["data"]["kind"] != "tailer_lost"],
                                  ["executed_against_policy"])
                 self.assertEqual([e["type"] for e in events if e["type"] == "approval.abandoned"], [])
                 self.assertEqual([e["data"]["ok"] for e in events if e["type"] == "tool.result"], [False])

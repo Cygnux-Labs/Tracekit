@@ -1092,6 +1092,75 @@ class HookStartsTheTailer(unittest.TestCase):
         self.assertEqual(handle["offsets"], {path: os.path.getsize(path) - len(b'{"partial')})
 
 
+class NoTailerIsNeverSilent(unittest.TestCase):
+    """A run whose tailer can't start (Windows; no event named the transcript) records one signed tailer_lost gap
+    saying why, not silence (#1394). Runs on every OS, Windows too."""
+
+    def setUp(self):
+        from tracekit.integrations import claude_code
+        self.cc, self.d = claude_code, tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        env = mock.patch.dict(os.environ, {"TRACEKIT_RUNTIME_DIR": self.d})
+        env.start()
+        self.addCleanup(env.stop)
+        self.client = mock.Mock()
+        self.client.register_run.return_value = {"run_id": "run-1", "run_token": "tok"}
+        self.client.call.return_value = {}
+        self.popen = mock.Mock()
+        self.transcript = os.path.join(self.d, "t.jsonl")
+        with open(self.transcript, "wb") as f:
+            f.write(line(PROMPT))
+
+    def event(self, source, transcript=None):
+        p = {"hook_event_name": "SessionStart", "session_id": "s1", "source": source,
+             **({"transcript_path": transcript} if transcript else {})}
+        with mock.patch.object(self.cc.subprocess, "Popen", self.popen), \
+                mock.patch.object(self.cc, "system_config", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.cc._handle(self.client, p, "SessionStart", "s1", None), 0)
+
+    def lost(self):
+        return [c.args[1]["reason"] for c in self.client.call.call_args_list if c.args[0] == "tailer_lost"]
+
+    def test_no_transcript_path_is_one_gap_a_run(self):
+        self.event("startup")
+        self.event("resume")   # the same run: told once
+        why = ("the transcript tailer doesn't run on Windows yet" if os.name == "nt" else
+               "no hook event has named the session's transcript, so no transcript tailer started")
+        self.assertEqual(len(self.lost()), 1)
+        self.assertIn(why, self.lost()[0])
+        self.assertIn("what the model said in this run is not recorded, only its tool calls", self.lost()[0])
+        self.popen.assert_not_called()
+
+    def test_a_new_run_of_the_session_is_told_again_and_an_ended_one_is_not(self):
+        self.event("startup")
+        path = self.cc._state("s1")
+        st = self.cc._load(path)
+        self.cc._tail(self.client, path, dict(st, run_id="run-2"))
+        self.assertEqual(len(self.lost()), 2)
+        self.cc._tail(self.client, path, dict(st, run_id="run-3", ended=True))
+        self.assertEqual(len(self.lost()), 2)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_windows_with_a_transcript_is_one_gap_a_run_and_no_tailer(self):
+        self.event("startup", self.transcript)
+        self.event("resume", self.transcript)
+        self.assertEqual(len(self.lost()), 1)
+        self.assertIn("the transcript tailer doesn't run on Windows yet", self.lost()[0])
+        self.popen.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "the tailer is POSIX-only")
+    def test_posix_with_a_transcript_starts_the_tailer_and_records_no_gap(self):
+        def run(argv, **kw):   # a running tailer holds the lock it was handed
+            for fd in kw.get("pass_fds", ()):
+                self.addCleanup(os.close, os.dup(fd))
+            return mock.DEFAULT
+        self.popen.side_effect = run
+        self.event("startup", self.transcript)
+        self.assertEqual(self.lost(), [])
+        self.popen.assert_called_once()
+
+
 class Killed(BaseException):
     """A tailer killed: it stops where it is, says nothing and cleans nothing up."""
 
