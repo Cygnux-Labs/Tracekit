@@ -991,6 +991,7 @@ class HookStartsTheTailer(unittest.TestCase):
         self.assertEqual(handle["run_id"], "run-2")
         expected = {path: end, sub: len(line(PROMPT))}
         self.assertEqual(handle["offsets"], expected)
+        self.assertNotIn("tailer_lost", [c.args[0] for c in self.client.call.call_args_list])   # no late join
         with open(self.cc._state("s1", self.cc.ENDED), encoding="utf-8") as f:
             self.assertEqual(json.load(f), expected)
 
@@ -1063,21 +1064,57 @@ class HookStartsTheTailer(unittest.TestCase):
         with self.assertRaises(SignerUnavailable):
             self.prompt(path, popen)
         self.assertEqual(json.loads(popen.return_value.stdin.write.call_args.args[0])["offsets"],
-                         {path: os.path.getsize(path)})
+                         {path: 0})   # no SessionStart: a late join, read from its first line
 
     def test_a_tailer_started_again_after_a_failed_start_reads_from_where_its_run_began(self):
         path = self.transcript(PROMPT, TOOL_USE, RESULT)
-        begun, popen = os.path.getsize(path), self.popen()
+        popen = self.popen()
         system = {"signer": "/run/s.sock", "tailer": {"user": "tracekit-tailer", "uid": 999998,
                                                       "python": "/opt/tracekit/bin/python"}}
-        self.client.call.side_effect = RPCError("forbidden", "delegate_run refused")
+
+        def refuse(method, req):
+            if method == "delegate_run":
+                raise RPCError("forbidden", "delegate_run refused")
+            return {}
+        self.client.call.side_effect = refuse
         with self.assertRaises(RPCError):
             self.prompt(path, popen, system)
         popen.assert_not_called()
         self.transcript(NEXT)   # the run's own lines, written before its next event
         self.client.call.side_effect = None
         self.assertEqual(self.prompt(path, popen, system), 0)
-        self.assertEqual(json.loads(popen.return_value.stdin.write.call_args.args[0])["offsets"], {path: begun})
+        # a late join: its run began at the transcript's first line, and the retry reads from there, not its end
+        self.assertEqual(json.loads(popen.return_value.stdin.write.call_args.args[0])["offsets"], {path: 0})
+
+    def test_a_late_join_reads_the_transcript_from_its_first_line_and_says_so(self):
+        """#1394: hooks added mid-session, or a failed SessionStart hook: the first event is no SessionStart, with no
+        state and no SessionEnd marker. Its tailer started where the transcript ended, so the text before (with the
+        message that asked for the first call) was never recorded. It now reads every transcript from its first line,
+        and the run says, once, that those bytes were recorded when tracing started, not as they happened."""
+        path = self.transcript(PROMPT, TOOL_USE, RESULT)
+        sub = os.path.join(self.d, "t", "subagents", "agent-a1.jsonl")
+        os.makedirs(os.path.dirname(sub))
+        with open(sub, "wb") as f:
+            f.write(line(PROMPT))
+        before = os.path.getsize(path) + os.path.getsize(sub)
+        popen = self.popen()
+        self.assertEqual(self.prompt(path, popen), 0)
+        self.assertEqual(json.loads(popen.return_value.stdin.write.call_args.args[0])["offsets"], {path: 0, sub: 0})
+        said = [c.args[1] for c in self.client.call.call_args_list if c.args[0] == "tailer_lost"]
+        self.assertEqual(len(said), 1)
+        self.assertEqual(said[0]["offset"], os.path.getsize(path))
+        self.assertTrue(said[0]["reason"].startswith(
+            f"nothing lost: tracing joined this session late (its first hook event was no SessionStart): the {before} "
+            "bytes of transcript written before then are recorded now, when tracing started, not as they happened"),
+            said[0]["reason"])
+        self.client.call.reset_mock()
+        self.assertEqual(self.prompt(path, popen), 0)   # the same run: said once
+        self.assertNotIn("tailer_lost", [c.args[0] for c in self.client.call.call_args_list])
+
+    def test_a_new_session_is_no_late_join(self):
+        path = self.transcript(PROMPT)
+        self.start(path=path)   # SessionStart startup: read from 0, nothing to say
+        self.assertNotIn("tailer_lost", [c.args[0] for c in self.client.call.call_args_list])
 
     def test_a_run_whose_tailer_starts_after_its_first_event_reads_on_from_where_the_transcript_ends(self):
         # a run an earlier hook registered with no transcript known: a compaction's SessionStart names it hours later
