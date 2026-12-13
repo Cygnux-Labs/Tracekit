@@ -1815,6 +1815,9 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
                 done.add((text, via))
                 _substitutions(text, ctx, [*via, "arithmetic subscript"])
     except _FoldAbort:
+        # a function body's dry parser raises it from a copy of ctx, so its marks are set here, where the engine reads
+        # them and decides the line again unfolded
+        ctx["folded"] = ctx["fold_unsafe"] = True
         return ([], [], [], [], [], _learned(ctx))
     except ParseError as e:
         e.at = top.i   # where the line stops being readable: the words before it may still be (engine._plain)

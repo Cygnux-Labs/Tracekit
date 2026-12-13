@@ -986,6 +986,21 @@ def _hook_helper(add):
         add("D-HOOK-HELPER", True, f"no resident hook helper runs (a hook call starts one for the next){last}", fix)
 
 
+def _runtime_room(add):
+    """D-RUNTIME-PATH: on Windows, whether the runtime dir leaves the Claude Code hook's files room under MAX_PATH."""
+    if os.name != "nt":
+        return
+    from .integrations import claude_code
+    from .sdk import autospawn
+    try:
+        d = autospawn.runtime_dir(create=False)
+    except (OSError, autospawn.SignerUnavailable):   # lean: a dir no call has made yet isn't read: the hook's error
+        return   # names it at the first call
+    why = claude_code.runtime_dir_too_long(d)
+    add("D-RUNTIME-PATH", not why, why or f"the runtime dir ({len(d)} characters) leaves the Claude Code hook's files "
+        "room under Windows' path limit", claude_code.RUNTIME_DIR_FIX)
+
+
 def _windows_hook_helper(add):
     """Inspect the Windows named-pipe helper without starting it or sending hook data."""
     from .integrations import hook_client, hook_windows_pipe
@@ -1880,14 +1895,13 @@ def _unsent_spools():
     state files), over every session whose state the runtime dir keeps (none when there is no runtime dir: doctor
     creates nothing). The files are the agent's to write: one that isn't a spool state is skipped."""
     import glob
-    import hashlib
     from .integrations import claude_code
     from .sdk import autospawn
     try:
         run = autospawn.runtime_dir(create=False)
     except OSError:
         return []
-    tag = hashlib.sha256(claude_code.SPOOL.encode()).hexdigest()   # (as claude_code._state names its file)
+    tag = claude_code.SPOOL_TAG   # (as claude_code._spool_base names its file)
     out = []
     for f in sorted(glob.glob(os.path.join(glob.escape(run), f"claude-code-*.{tag}.*.json"))):
         try:
@@ -2411,6 +2425,7 @@ def v2_checks(config, profile="production", agent=None, settings=None, signer=No
     if not prod:
         _versions(add, settings, harnesses)
         _hook_helper(add)
+        _runtime_room(add)
 
     if prod:
         bad = trusted_file(policy)

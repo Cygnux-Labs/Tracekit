@@ -11,7 +11,7 @@ Using 1.4.x? Its viewer, as it was then, is on [Viewer 1.4](viewer-1.4.md).
 | `tracekit view --why DIR` | why logs alone, each run's events on the tape |
 | `tracekit view --ledger [HOME]`, `tracekit view --bundle FILE` | the v1 ledger (`tracekitd`), or a v1 bundle once it verifies; loopback only |
 | `tracekit view --config signer.yaml` with `view.logs` | every log of a central deployment ([below](#central-viewer)) |
-| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
+| `tracekit proof` (`--run`, `--commits`, `--packet-out`, `--packet`, `--note-out`, `--note`, `--notes-ref`, `--fail-on`, `--junit`) | not a page: a graded card of what one or more runs did, for a pull request, that a reviewer's CI can verify on its own ([below](#proof-on-a-pull-request), [proof](proof.md)) |
 | `tracekit report` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: a week of the signer's store as plain text or JSON ([below](#weekly-report)) |
 | `tracekit diff RUN_A RUN_B` (`--dev`, `--config signer.yaml`, `--data-dir DIR`) | not a page: side-by-side comparison of two verified runs from the store ([below](#comparing-two-runs)) |
 | `tracekit tips` (`--dev`, `--data-dir DIR`) | not a page: the TIPS page's tips as plain text or JSON ([below](#tracekit-tips)) |
@@ -535,7 +535,35 @@ in that row has a price, and `unpriced` counts calls without a price. Without `-
 These totals can differ from the FLEET page.
 
 Where a store has no such records (no AI approver decisions, no model exchanges, no findings), the panel says so
-instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only.
+instead of showing zeros. `/api/fleet?range=24h|7d|30d&tz=ZONE` answers the page, for the token only; while nothing in
+the store changes it reuses its last answer for up to a minute, so the page may be up to a minute behind the clock at
+its range edges.
+
+#### A run's usual range
+
+Where FLEET is on, a run's review ends with **USUAL RANGE**: for each of calls, held calls, denied calls, errors, file
+changes, tokens and duration, the run's number beside what the same agent's runs usually do, marked **ABOVE IT** or
+**BELOW IT** when it is outside: "30 calls · usually 3 to 5 calls (median 4) · ABOVE IT". It is a way to notice a run
+worth opening, not a verdict, and it never holds, denies or changes a policy decision.
+
+- **The same agent** is the runs of the same tenant registered under the same agent name (the app's own claim, as in
+  AGENTS). The baseline is the last 20 of them that are final and began before this run, with the run itself left out.
+- **Only the runs FLEET counts**: verified up to a covering checkpoint, not waiting for a re-check, and not findings or
+  replay runs. A run that failed verification is never in a range and has none; the footer counts this tenant's runs
+  that were left out.
+- **The range** is the 10th to 90th percentile of the baseline by nearest rank, with its median, so one huge run among
+  the 20 doesn't move it much. Under 5 runs it says "not enough runs" and shows none; from 5 to 9 runs those
+  percentiles are the smallest and largest run, so it says "the last N runs ranged from" instead of "usually" and marks
+  nothing: a new run falls outside the extremes of N runs about 2 times in N + 1, so ABOVE IT and BELOW IT appear only
+  from 10 runs.
+- **The numbers** are FLEET's per-run summary: calls counted in each class as FLEET counts them, tokens of each model
+  turn once, duration from the run's first signed record to its last, and file changes from the hook's
+  `workspace.effect` records: each change a look lists plus those it found past its list (`more`). Paths there are
+  commitments, so a file changed by two calls counts twice. A run with no such record shows no file changes recorded,
+  not 0, and a run with no model turn (not every app reports them) shows no token counts recorded, not 0 tokens;
+  neither enters a baseline for that measure. A run still open shows its numbers so far.
+
+`/api/usual?tenant=T&run=R` answers it, for the token only; 404 for a run FLEET does not count.
 
 ### TIPS
 
@@ -748,7 +776,9 @@ run with the code `tracekit verify` runs. The page is the observer's terminal, f
   that store's calls with what they ran. It opens a same-user signer over the store for content reads only, so reading
   content writes only the signed `content.accessed` records it always did (and a checkpoint note over them on close) —
   never sweeping or finalizing runs, pruning approval files, or expiring retained content. It refuses a store whose signer
-  is running and says to use `tracekit view --dev` instead.
+  is running and says to use `tracekit view --dev` instead; a store that fails its check against the signer's checkpoint
+  (an edited record, or hashes not making its root) gets no signer and no commands (checked once at startup), and a
+  folder with no signer store is refused.
 - **Asked and said** (with the dev signer's content): a person's prompt is a `PROMPT` row, and what the model said a
   `THINK` or `SAYS` row and an entry of the Reasoning panel, labelled by its form (full, summary, withheld: sealed or
   absent). A call's detail shows what was said before it in the message that asked for it, marked "signed before this
@@ -786,6 +816,7 @@ instead; `?token=` on an `/api/` path is refused (401), so the token never sits 
 | `/api/rows?tenant=T&run=R` | `{rows}`: one run's rows from its bundle as verified (exported from the store, verified, then translated), for a run whose records left the live view (the page asks for it when you select such a run); checked again only once the run's own records grow, refused (404) once the viewer's own re-check fails the run, and answered 503 with `Retry-After` while two other runs are being checked (only a check reads the store; a run the viewer hasn't verified yet is 404); an OIDC session reads its tenant's runs only |
 | `/api/why/workspace`, `/api/why/runs/<id>` | the why logs, with `--why` ([below](#why)) |
 | `/api/fleet?range=24h\|7d\|30d&tz=ZONE` | the FLEET page ([above](#fleet)): the range's counts by day, issues, agents, tools, models, the AI approver's agreement and what was not counted; the token only, never an OIDC session |
+| `/api/usual?tenant=T&run=R` | a run against its agent's usual range ([above](#a-runs-usual-range)): each measure's value, the baseline's 10th to 90th percentile and median, and the runs it is over; the token only |
 | `/api/tips` | the TIPS page ([above](#tips)): what was read, the window, the price table's date and the three tips; the token only, never an OIDC session (it reads local transcripts and every tenant's runs), worked out again at most once a minute, or now with `?fresh=1` |
 
 The run pages and their API (`/runs`, `/api/runs`, `/api/run`, `/api/bundle`) are the central viewer's, served only
@@ -806,6 +837,7 @@ tracekit report --prices prices.json                    # add cost for models th
 tracekit report --json > week.json                      # the same report as one JSON object, for scripts
 tracekit report --share                                 # its counts alone, to post as a field report
 tracekit report --security                              # a separate page for a security reviewer
+tracekit report --data --content                        # per run: files changed, paths and hosts named
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
@@ -865,6 +897,49 @@ that pins the signer's log key:
 They check the key in trust.json against their own copy of it, then:
   tracekit verify run.tkb --trust trust.json
 ```
+
+**Data touched and sent (`--data`).** This separate output lists, per verified run, changed files from the hook's
+`workspace.effect` report; paths named by file-tool calls and hosts named by fetch-tool URLs as what the agent asked
+for, not what was seen; and hosts from `effect.observed` as what an egress observer or kernel sensor saw. The hook's
+changed paths and tool arguments are kept in the content vault, so without `--content` the page gives their counts
+and says their names are kept privately. With `--content` on the dev store or `--data-dir`, it opens those names and
+each read adds a signed `content.accessed` record. It never prints file contents, command arguments, URL paths,
+queries or userinfo. Shell commands, MCP calls and other non-file, non-fetch tools are not parsed for paths or hosts;
+when a run has those unlisted calls, the page counts them on a per-run line. `not observed` is reserved for a
+finalized run whose checked records have neither a network report nor confirmed coverage. If no final record for the
+run is present in what was checked, coverage is not known yet and the run may still be open; a final record without a
+matrix says coverage was not recorded.
+
+From the `tracekit demo --server --keep` store (one scripted run, six calls), read with
+`--data-dir` and `--content`:
+
+```text
+Data touched and sent (paths and hosts as recorded; never contents or command
+arguments):
+Window: 2026-11-29 09:57 PST to 2026-12-06 09:57 PST
+Source: /tmp/tk-demo-x_lafjrh/data/store
+1 run; 1 verify
+
+run f3cbfa29d9e4352bcd252c59187e1a0d  demo-server  uid:501 (attested)
+  files changed (hook's report): none reported
+  paths the agent's file tools named (asked, not seen): none (this run used no
+  file tool)
+  hosts seen: not observed (the run's final record names no egress observer or
+  sensor coverage)
+  hosts the agent's fetch tools named (asked, not seen):
+    collect.attacker.example (asked, rejected: never ran)
+  not listed from this run: 5 shell calls and 0 other tool calls (MCP and other
+  non-file, non-fetch tools); their paths and hosts were not read
+
+Integrity: 1 of 1 runs verify (assurance: dev)
+
+Not listed: paths and hosts named by shell commands, MCP calls and other
+non-file, non-fetch tools; files a run read without a file tool.
+```
+
+Without `--content`, the fetch line reads `1 fetch call; hosts kept
+privately (pass --content with the dev store or --data-dir to read them)`, and
+no `content.accessed` record is added.
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can
@@ -967,7 +1042,9 @@ The command exits 1 when the store or a run fails, or a run can't be checked, as
   only some read, text says `at least`. Every JSON row has `shell_calls` with `total`, `read`, and `complete`. With
   `--data-dir --content`, a same-user signer opens retained arguments and reading content writes only the signed
   `content.accessed` records it always did (and a checkpoint note over them on close), without sweeping, finalizing
-  runs, or expiring retained content. Tokens use FLEET's once-per-turn counting. Response records without a usage
+  runs, or expiring retained content. When the store's check finds an edited record anywhere, no signer is opened and
+  no content is read or signed: the page comes without commands and stderr says why. Tokens use FLEET's once-per-turn
+  counting. Response records without a usage
   object are named separately, joined only by a shared exchange or tool_use id (a record with usage under that id
   counts the turn), and make a token total an `at least` count. `--prices FILE` takes the same table as
   `tracekit cost`; unnamed models are unpriced, never $0. The `work` object in `--json` has totals and rows by agent
@@ -1037,6 +1114,65 @@ report is the operator's view of the operator's own store, so its verdicts are o
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
 
+## A run that ended without finishing
+
+When an agent app crashes or is killed, its run stays open; after `idle_s` without a call (an hour by default) the
+signer closes it for being idle. `tracekit postmortem` (experimental) finds such runs and gives a plain account of
+one: when it went silent, what the agent was doing, which held call nobody answered, and what the record can and can't
+say.
+
+```bash
+tracekit postmortem                          # the dev signer's runs that ended without finishing, newest first
+tracekit postmortem --silent 30m             # list an open run once it has had no record for 30 min (default: 10m)
+tracekit postmortem RUN                      # one run's account
+tracekit postmortem RUN --data-dir ./data    # a signer data dir's store; --config signer.yaml for a configured one
+tracekit postmortem RUN --json               # the account as one JSON object
+```
+
+A run is listed when the signer closed it for being idle (the agent never closed it), or when it is still open and has
+had no record for `--silent`. That silence is read from the records alone: the time of the newest record in the log, of
+any run, the signer's own included, less the time of the run's last record: at least that long. The signer stamps both,
+so neither the hook's clock nor this machine's is read. A read of what was recorded isn't counted: the viewer,
+`tracekit report` and this command's own account each sign a `content.accessed` when they read a run's calls, and
+counting it would make a run seem quiet only since someone looked at it. When the run's last record is the newest in the
+log, reads apart, its silence isn't known from the records: the dev signer exits after 15 minutes without a call and
+writes nothing as it stops, so a run whose agent stopped is often the newest thing in the log. It is listed all the
+same, with *nothing newer is in the log: how long it has been silent isn't known from the records* (or *nothing newer is
+in the log but reads of what was recorded: …*). The command says how long a run was silent, never why: a long build or
+test run is quiet too.
+
+A run's account, from a scripted agent killed with `kill -9` while its test run had no result:
+
+```text
+Run e22be4644b49f465b2f2736d4c733b68 (claude-code): still open, last record at 2026-12-11 03:21 GMT; nothing newer is in the log but reads of what was recorded: how long it has been silent isn't known from the records.
+All 9 records verified (the signer's checkpoint of 11 records, at dev assurance).
+
+Its last 4 calls of 4, oldest first:
+  Read pager.py · allowed · got a result
+  Edit pager.py · allowed · got a result · the hook reported 1 file change
+  Bash git push origin main · held, not answered yet · no result: it never ran
+  Bash pytest -q tests/test_pager.py · allowed · no result recorded
+A call with no result recorded may have been running when the run went quiet, or its result never reached the signer; what it changed on disk, if anything, isn't in the record.
+
+Held calls nobody answered: 1: Bash git push origin main (approval apr-65088e04527f754820190082b7c355dc).
+Files the hook reported changed: 1 (1 modified), the hook's word, not checked against the disk.
+Gaps: none signed.
+
+Next: `tracekit export --v2 --dev --run e22be4644b49f465b2f2736d4c733b68` makes a bundle of it as it stands, for `tracekit verify` to check.
+```
+
+The account reads the store as `tracekit report` and `tracekit diff` do: every record is checked against the newest
+checkpoint, then the run's records that checkpoint covers are verified. A record after the checkpoint is shown as
+recorded, never as verified, and is marked *not yet covered by a checkpoint*; a run no checkpoint covers yet says none
+of its records is verified. A run with a record that fails its check gets no account: only FAILED and why, since nothing
+it says of itself can be relied on, and the list shows it the same way. What each held call came to is said in the
+viewer's words (*not answered yet*, *approved · ran*, *expired*, ...). A call with no result is named, not explained: it
+may have been running when the run went quiet, or its result never reached the signer. File changes are the hook's
+report (`workspace.effect`), not checked against the disk. With the dev store and its signer running, the last calls are
+named with their arguments from the content vault; each read is a signed `content.accessed` record, as with
+`tracekit report`. It reads the store without the signer's lock and never starts a signer. An operator summary, not
+evidence: `tracekit export --v2 --run RUN` makes the bundle an auditor verifies.
+
 ## Comparing two runs
 
 **(experimental)** `tracekit diff RUN_A RUN_B` compares two verified runs from the same v2 signer store side by side:
@@ -1081,15 +1217,20 @@ comments that would pass GitHub's 65,536-character limit drop whole runs or comm
 (GitHub's 65,536-character limit)` under the header or `+N more commands not shown (GitHub's 65,536-character limit)`
 at the end), the files it changed (from `workspace.effect`), the outcome of test/lint/build commands, "Said against did"
 from the text checks in `tracekit analyze --v2`, and separate verification commands for the reviewer and the author.
-Under the first line it grades six findings (Ask, Scope, Tests, People, Record, Policy), each `present`, `partial`,
-`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--fail-on` turns them into an exit code,
-`--junit FILE` into JUnit XML, and `--packet-out` into a packet a reviewer's CI verifies without trusting the author.
+Under the first line it grades seven findings (Ask, Scope, Tests, People, Record, Policy, Declaration), each `present`, `partial`,
+`missing` or `inconclusive` with a confidence and the record seqs it rests on; `--pr-body-file FILE` passes a pull request
+body offline for `Declaration`, `--no-runs` opts into a 0-run card when no packet exists, `--fail-on` turns findings into an
+exit code, `--junit FILE` into JUnit XML, and `--packet-out` or `--note-out` into a packet (in a directory or a git note under
+`refs/notes/tracekit`) that a reviewer's CI verifies without trusting the author.
 That workflow, and the Action's proof mode, are on the [proof page](proof.md).
 
 ```bash
 tracekit proof                                          # the dev signer's last finished run
 tracekit proof --commits origin/main..HEAD --packet-out .tracekit/packet   # also write the reviewer's packet
-tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD   # reviewer side, offline
+tracekit proof --packet .tracekit/packet --trust trust.json --commits origin/main..HEAD --pr-body-file pr.md   # reviewer side, offline
+tracekit proof --no-runs --commits origin/main..HEAD --pr-body-file pr.md   # opt-in 0-run card (declarations only)
+tracekit proof --commits origin/main..HEAD --note-out   # attach the packet as a git note on HEAD
+tracekit proof --note --trust trust.json --commits origin/main..HEAD       # verify the git note, offline
 tracekit proof --commits origin/main..HEAD --fail-on partial --junit proof.xml            # a gate and a JUnit file
 tracekit proof <run_id>                                 # positional RUN_ID (or repeatable --run)
 tracekit proof --commits origin/main..HEAD --out run.tkb > proof.md  # match one verified run to PR commits locally
@@ -1154,8 +1295,10 @@ export and trust commands (`tracekit export --v2` / `tracekit signer trust`).
   base commit or a commit of its range (the look's signed `head`) and that wrote a PR file (the link is **strong** and
   the card says it was made by position). A run at those commits that wrote none of the PR's files is listed on stderr,
   never added; `--run` includes it. A run that only touched a same-named file elsewhere is not linked: the command exits
-  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only Claude Code's hook records it
-  today) is placed only by the commit its own `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names. Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
+  `2` without guessing and lists up to 3 of those. A run whose looks say no `head` (only the hooks of Claude Code,
+  Codex, Cursor, Gemini CLI, OpenCode, Kilo Code and Copilot CLI record it today) is placed only by the commit its own
+  `git commit` output names. A run whose looks carry a `head` must be placed this way, whatever its output names.
+  Because commit matching reads retained content from the dev signer's content vault, `--config` and `--data-dir`
   require explicit `--run` IDs.
 
 - **Review before posting (`gh`)**: `tracekit proof` has no GitHub client and makes no network requests. Every agent-

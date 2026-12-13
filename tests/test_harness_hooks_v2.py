@@ -35,7 +35,7 @@ from tracekit.policy2.engine import Engine
 from tracekit.sdk import autospawn
 from tracekit.sdk.client import Client, SignerUnavailable
 from tracekit.signer.rpc_schema import RPCError
-from tracekit.signer.service import SignerService, load_policy
+from tracekit.signer.service import SignerService, evaluate, load_policy
 from tracekit.testing import FakeSigner
 
 CODEX_DENY = 0 if os.name == "nt" else 2   # agent_hooks._exit: a blocked Codex call's exit status
@@ -1522,6 +1522,81 @@ class CopilotMCPPolicy(HarnessCase):
         os.environ["TRACEKIT_SIGNER"] = ac._serve(self, signer.handle_frame)
 
 
+class LookAtTheFolder(HarnessCase):
+    """Each app whose hooks give a call a before and an after event, one id on both and its folder gets the look Claude
+    Code's hook takes (claude_code.LOOKS): what the call changed, and the repository's head, go to observe_workspace."""
+
+    # (harness, before, after, extra fields of the after event): each app's own shape of a shell call that writes a file
+    APPS = (
+        ("codex", {"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c1",
+                   "tool_input": {"command": "echo x > new.txt"}}, "PostToolUse", {"tool_response": ""}),
+        ("cursor", {"conversation_id": "s", "hook_event_name": "preToolUse", "tool_name": "Shell", "tool_use_id": "c1",
+                    "tool_input": {"command": "echo x > new.txt"}}, "postToolUse", {"tool_output": ""}),
+        ("gemini", {"session_id": "s", "hook_event_name": "BeforeTool", "tool_name": "run_shell_command",
+                    "tool_input": {"command": "echo x > new.txt"}}, "AfterTool", {"tool_response": {}}),
+        ("opencode", {"session_id": "s", "hook_event_name": "tool.execute.before", "tool_name": "bash",
+                      "tool_use_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "tool.execute.after",
+         {"tool_response": ""}),
+        ("kilo", {"session_id": "s", "hook_event_name": "tool.execute.before", "tool_name": "bash",
+                  "tool_use_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "tool.execute.after",
+         {"tool_response": ""}),
+        ("copilot", {"sessionId": "s", "hook_event_name": "preToolUse", "toolCallId": "c1", "toolName": "bash",
+                     "toolArgs": {"command": "echo x > new.txt"}}, "postToolUse", {"toolResult": {}}),
+    )
+
+    def setUp(self):
+        super().setUp()
+        if not shutil.which("git"):
+            self.skipTest("needs git")
+        self.looks, self.signer = [], FakeSigner(lambda tool, args: ("allow", []))
+
+        def handle(identity, frame):
+            if frame["method"] == "observe_workspace":
+                self.looks.append(dict(frame))
+            return getattr(self.signer, frame.pop("method"))(frame)
+        os.environ["TRACEKIT_SIGNER"] = ac._serve(self, handle)
+
+    def repo(self, name):
+        repo = os.path.join(ac.tmpdir(self), name)
+        os.makedirs(repo)
+        with open(os.path.join(repo, "a.txt"), "w") as f:
+            f.write("a\n")
+        for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", "-C", repo, *cmd], check=True, capture_output=True)
+        return repo, subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+
+    def call(self, harness, before, after, more, repo):
+        where = {"workspace_roots": [repo]} if harness == "cursor" else {"cwd": repo}
+        code, _, err = self.hook(harness, {**before, **where})
+        self.assertEqual(code, 0, err)
+        with open(os.path.join(repo, "new.txt"), "w") as f:   # what the command did
+            f.write("x\n")
+        code, _, err = self.hook(harness, {**before, **where, "hook_event_name": after, **more})
+        self.assertEqual(code, 0, err)
+
+    def test_each_app_with_paired_events_records_what_a_call_changed_and_where(self):
+        for harness, before, after, more in self.APPS:
+            with self.subTest(harness=harness):
+                self.looks.clear()
+                repo, head = self.repo(harness)
+                self.call(harness, before, after, more, repo)
+                [look] = self.looks
+                self.assertEqual((look["scan"], look["head"], [c["op"] for c in look["changes"]]),
+                                 ("git", head, ["created"]))
+
+    def test_a_read_only_call_and_an_app_without_paired_events_take_no_look(self):
+        repo, _ = self.repo("read")
+        self.call("gemini", {"session_id": "r", "hook_event_name": "BeforeTool", "tool_name": "read_file",
+                             "tool_input": {"file_path": os.path.join(repo, "a.txt")}}, "AfterTool",
+                  {"tool_response": {}}, repo)
+        repo, _ = self.repo("goose")
+        self.call("goose", {"session_id": "g", "hook_event_name": "PreToolUse", "tool_name": "shell",
+                            "tool_call_id": "c1", "tool_input": {"command": "echo x > new.txt"}}, "PostToolUse",
+                  {"tool_response": ""}, repo)
+        self.assertEqual(self.looks, [])
+
+
 class CodeBuddyDeferredCalls(HarnessCase):
     """#757's review: CodeBuddy Code's bundled code (2.183.0) sends a deferred tool's call twice under one call id,
     the DeferExecuteTool wrapper's PreToolUse and the deferred tool's own (or, when its permission check ran the hooks,
@@ -1746,6 +1821,63 @@ class OnTheDevPolicy(HarnessCase):
                 self.assertIn(rule, json.loads(out)["errorMessage"])
         allowed = dict(base, preToolUse={"toolName": "read_file", "parameters": {"path": "/tmp/clinework/notes.txt"}})
         self.assertEqual(self.hook("cline", allowed, "PreToolUse")[:2], (0, "{}"))
+
+    def decided(self, sid):
+        """{tool_use_id: (tool, rule_ids)} of the policy decisions the signer signed for session `sid`."""
+        st, c = claude_code._load(claude_code._state(sid)), Client()
+        self.addCleanup(c.close)
+        evs = c.call("read", {"run_id": st["run_id"], "run_token": st["run_token"], "limit": 100})["events"]
+        return {e["data"]["tool_use_id"]: (e["data"]["tool"], e["data"]["rule_ids"]) for e in evs
+                if e["type"] == "policy.decision"}
+
+    def test_cursor_fetch_and_list_are_decided_as_webfetch_and_ls(self):
+        # #974: Cursor's Fetch and List were recorded under their own names as unknown tools (TK-UNKNOWN-TOOL); a Fetch
+        # reached the fetch rules only through the pack's case-insensitive `fetch` entry. Their input as Cursor's
+        # preToolUse hook builds it (createToolInput, Cursor 3.32.25):
+        # Fetch {url}, List {file_path, ignore}
+        def call(i, name, ti):
+            return self.hook("cursor", {"conversation_id": "cu-read", "hook_event_name": "preToolUse", "cwd": "/w",
+                                        "tool_name": name, "tool_use_id": f"r{i}", "tool_input": ti})
+        url = "http://localhost:8080/admin"
+        code, out, err = call(0, "Fetch", {"url": url})
+        self.assertEqual((code, json.loads(out)["permission"]), (2, "deny"), err)
+        self.assertEqual(call(1, "List", {"file_path": "/home/u/.ssh", "ignore": []})[0], 0)
+        # no url or file_path as a non-empty string, a url that isn't http(s) (the fetch rules would read a file: URL as
+        # a web page's), or an argument the mapping doesn't read: an unknown tool, as before
+        unread = (("Fetch", {}), ("Fetch", {"url": ""}), ("Fetch", {"url": [url]}),
+                  ("Fetch", {"url": "file:///w/.env"}),
+                  ("Fetch", {"url": "https://example.com", "file_path": "/w/a"}), ("List", {"ignore": []}),
+                  ("List", {"file_path": ""}), ("List", {"file_path": "/w", "recursive": True}))
+        for i, (name, ti) in enumerate(unread, 2):
+            call(i, name, ti)
+        decided = self.decided("cu-read")
+        # decided as a WebFetch there is, by the same rules
+        self.assertEqual(decided["r0"], ("WebFetch", evaluate(load_policy(), "WebFetch", {"url": url})[0]["rule_ids"]))
+        self.assertIn("TK-N003", decided["r0"][1])
+        self.assertEqual(decided["r1"], ("LS", ["TK-UNKNOWN-TOOL"]))   # as Claude Code's LS: the packs don't class LS
+        for i, (name, ti) in enumerate(unread, 2):
+            self.assertEqual(decided[f"r{i}"][0], name, ti)
+            self.assertIn("TK-UNKNOWN-TOOL", decided[f"r{i}"][1], ti)
+
+    def test_interpreter_list_dir_is_an_ls_and_its_searches_stay_unknown(self):
+        # #974: deepseek-tui's list_dir lists the folder its `path` names (ReadArgs, so file_path and filePath too);
+        # grep_files and file_search search the working folder whatever `path` says (Open Interpreter 0.0.61 and
+        # 0.0.70, handle_deepseek_grep_files and handle_deepseek_file_search), so a path beside them decides nothing
+        calls = [("list_dir", {"path": "/home/u/.ssh"}), ("list_dir", {"file_path": "/home/u/.ssh"}),
+                 ("list_dir", {"filePath": "/home/u/.ssh"}), ("list_dir", {}), ("list_dir", {"path": ""}),
+                 ("list_dir", {"path": 1}), ("list_dir", {"path": "/w", "recursive": True}),
+                 ("grep_files", {"pattern": "key", "path": "/home/u/.ssh"}), ("grep_files", {"pattern": "key"}),
+                 ("file_search", {"query": "id_rsa", "path": "/home/u/.ssh"})]
+        for i, (name, ti) in enumerate(calls):
+            code, _, err = self.hook("interpreter", {"session_id": "oi-read", "hook_event_name": "PreToolUse",
+                                                     "cwd": "/w", "tool_name": name, "tool_use_id": f"call_{i}",
+                                                     "tool_input": ti})
+            self.assertEqual(code, 0, err)
+        decided = self.decided("oi-read")
+        self.assertEqual([decided[f"call_{i}"] for i in range(3)], [("LS", ["TK-UNKNOWN-TOOL"])] * 3)
+        for i, (name, ti) in enumerate(calls[3:], 3):
+            self.assertEqual(decided[f"call_{i}"][0], name, ti)
+            self.assertIn("TK-UNKNOWN-TOOL", decided[f"call_{i}"][1], ti)
 
     def test_every_patch_target_and_write_stdin_are_decided(self):
         patch = ("*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n*** Update File: src/a.py\n*** Move to: {}\n"
