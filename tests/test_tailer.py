@@ -46,6 +46,8 @@ USAGE = {"input_tokens": 6, "output_tokens": 412, "cache_read_input_tokens": 150
 SIGNED = {"input_tokens": 6, "output_tokens": 412, "cache_read_tokens": 150_000, "cache_write_tokens": 1_200}
 THINK = {"type": "thinking", "thinking": "plan the listing first", "signature": "EqQBsealed"}
 TEXT = {"type": "text", "text": "Listing the files now."}
+ENDED_UNREAD = ("the run ended before the tailer read the last %d bytes of the transcript: they are not in this run's "
+                "record; read the transcript itself for them")
 
 
 def turn(mid, *blocks, model="claude-opus-5-5"):
@@ -605,7 +607,7 @@ class Tailer(unittest.TestCase):
         self.write(TOOL_USE, RESULT)
         with self.slow():
             tailer.tail(run, self.path, os.getuid(), None, lambda: steps.pop(0)())   # system mode: no `until`
-        self.assertEqual(run.lost, ["a line already read changed in place"])
+        self.assertEqual(run.lost, ["a line already read changed in place", ENDED_UNREAD % len(line(PROMPT))])
 
     def last_wake(self, unread):
         """A subagent's line already read is edited, then the session ends (the hook closes the run, then removes the
@@ -642,6 +644,21 @@ class Tailer(unittest.TestCase):
             with self.subTest(unread=unread):
                 self.assertEqual(self.last_wake(unread),
                                  ["subagent transcript agent-a1.jsonl: a line already read changed in place"])
+
+    def test_lines_the_run_never_took_before_it_ended_are_a_gap(self):
+        """#1394: the run was closed (SessionEnd) before the tailer read the transcript's last lines, or before it read
+        any (it started late): the lines were refused run_closed and the tailer ended with no word. Now one
+        tailer_lost names the bytes it never read (a run that took every line gets none: last_wake(False))."""
+        for late in (False, True):
+            with self.subTest(started_after_the_close=late):
+                run = _Ending()
+                steps = [lambda: (self.write(NEXT), setattr(run, "closing", True))]
+                self.write(TOOL_USE, RESULT, mode="wb")
+                run.closing = late
+                with self.slow():
+                    tailer.tail(run, self.path, os.getuid(), None, lambda: steps.pop(0)())
+                left = len(line(TOOL_USE)) + len(line(RESULT)) if late else len(line(NEXT))
+                self.assertEqual(run.lost, [ENDED_UNREAD % left])
 
     def test_a_line_nested_past_what_json_takes_is_lost(self):
         """Review of 1.5.3: its RecursionError ended the tailer with no tailer_lost, so the run's model text stopped
