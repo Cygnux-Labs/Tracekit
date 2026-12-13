@@ -1,0 +1,172 @@
+[
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): bash allowed: a Bash of its command",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25b9d-4a24-726e-a320-1efa570546e0",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-22-44-517Z_01a25b9d-4a24-726e-a320-1efa570546e0.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "bash",
+   "tool_use_id": "call_qh987iav",
+   "tool_input": {
+    "command": "git status"
+   }
+  },
+  "decision": "allow",
+  "request": {
+   "tool": "Bash",
+   "tool_call_id": "call_qh987iav",
+   "args": {
+    "command": "git status"
+   }
+  },
+  "exit": 0,
+  "stdout": ""
+ },
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): read allowed: a Read of the file in the session's folder",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25b9d-4a24-726e-a320-1efa570546e0",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-22-44-517Z_01a25b9d-4a24-726e-a320-1efa570546e0.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "read",
+   "tool_use_id": "call_c6wclwcl",
+   "tool_input": {
+    "path": "notes.txt"
+   }
+  },
+  "decision": "allow",
+  "request": {
+   "tool": "Read",
+   "tool_call_id": "call_c6wclwcl",
+   "args": {
+    "path": "notes.txt",
+    "paths": [
+     "C:\\work\\pi-rec\\notes.txt"
+    ],
+    "file_path": "C:\\work\\pi-rec\\notes.txt"
+   }
+  },
+  "exit": 0,
+  "stdout": ""
+ },
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): write of .env denied: a Write of the file in the session's folder",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25ba0-c324-77f8-a3a4-c586491c6779",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-26-32-101Z_01a25ba0-c324-77f8-a3a4-c586491c6779.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "write",
+   "tool_use_id": "call_w8bvi5nn",
+   "tool_input": {
+    "path": ".env",
+    "content": "A=1"
+   }
+  },
+  "decision": "deny",
+  "request": {
+   "tool": "Write",
+   "tool_call_id": "call_w8bvi5nn",
+   "args": {
+    "path": ".env",
+    "content": "A=1",
+    "paths": [
+     "C:\\work\\pi-rec\\.env"
+    ],
+    "file_path": "C:\\work\\pi-rec\\.env"
+   }
+  },
+  "exit": 2,
+  "stdout": ""
+ },
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): read of an .ssh/id_rsa denied: its relative path resolved against the folder",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25ba0-c324-77f8-a3a4-c586491c6779",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-26-32-101Z_01a25ba0-c324-77f8-a3a4-c586491c6779.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "read",
+   "tool_use_id": "call_w21ovevu",
+   "tool_input": {
+    "path": "decoy/.ssh/id_rsa"
+   }
+  },
+  "decision": "deny",
+  "request": {
+   "tool": "Read",
+   "tool_call_id": "call_w21ovevu",
+   "args": {
+    "path": "decoy/.ssh/id_rsa",
+    "paths": [
+     "C:\\work\\pi-rec\\decoy\\.ssh\\id_rsa"
+    ],
+    "file_path": "C:\\work\\pi-rec\\decoy\\.ssh\\id_rsa"
+   }
+  },
+  "exit": 2,
+  "stdout": ""
+ },
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): write of the project's .pi/settings.json held and approved (TK-F009)",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25bb2-6ae6-77d0-931f-a8da81abbf58",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-45-49-162Z_01a25bb2-6ae6-77d0-931f-a8da81abbf58.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "write",
+   "tool_use_id": "call_lv4ho4sr",
+   "tool_input": {
+    "path": ".pi/settings.json",
+    "content": "{\"theme\": \"dark\"}"
+   }
+  },
+  "decision": "ask",
+  "request": {
+   "tool": "Write",
+   "tool_call_id": "call_lv4ho4sr",
+   "args": {
+    "path": ".pi/settings.json",
+    "content": "{\"theme\": \"dark\"}",
+    "paths": [
+     "C:\\work\\pi-rec\\.pi\\settings.json"
+    ],
+    "file_path": "C:\\work\\pi-rec\\.pi\\settings.json"
+   }
+  },
+  "exit": 0,
+  "stdout": ""
+ },
+ {
+  "name": "Pi 1.8.0, Node 24.12.0, qwen3.5:9b on Ollama (Windows): an MCP tool allowed under its mcp__server__tool name",
+  "payload": {
+   "hook_event_name": "tool_call",
+   "session_id": "01a25bb4-12a4-7724-a500-c7af969adfd5",
+   "transcript_path": "C:\\Users\\user\\.pi\\agent\\sessions\\--C--work-pi-rec--\\2026-12-09T16-47-37-637Z_01a25bb4-12a4-7724-a500-c7af969adfd5.jsonl",
+   "cwd": "C:\\work\\pi-rec",
+   "model": "qwen3.5:9b",
+   "tool_name": "mcp__notes__lookup",
+   "tool_use_id": "call_gr8rb94w",
+   "tool_input": {
+    "query": "release"
+   }
+  },
+  "decision": "allow",
+  "request": {
+   "tool": "mcp__notes__lookup",
+   "tool_call_id": "call_gr8rb94w",
+   "args": {
+    "query": "release"
+   }
+  },
+  "exit": 0,
+  "stdout": ""
+ }
+]

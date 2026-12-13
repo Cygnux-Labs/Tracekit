@@ -193,6 +193,7 @@ but Claude Code's is **from the app's docs, to be confirmed with a screenshot**:
 | Cursor | a block | `user_message` with the link; `agent_message` to the model without it | nothing | nothing |
 | Copilot CLI | a block | `permissionDecisionReason`, with the `tracekit view --dev` pointer | nothing | nothing |
 | Cline | a block (it cancels the whole task) | `errorMessage`, with the `tracekit view --dev` pointer | nothing | nothing |
+| Pi | the extension waits for the answer (up to 540 s), and Pi shows nothing meanwhile: `tracekit approvals list` or the viewer's approvals page names the held call; unanswered, it is a block | the hook's message as the `reason`, to the model; no link | nothing | nothing |
 | Antigravity CLI, OpenCode, Kilo Code, goose, Crush, Devin, gptme, OpenHands, jcode, Kiro CLI, Open Interpreter, Hermes Agent | a block | to the model, or not documented; no link | nothing | nothing |
 
 What a hold looks like where it stays a block: `HELD, nothing ran: apr-…`, why, and the commands that answer it
