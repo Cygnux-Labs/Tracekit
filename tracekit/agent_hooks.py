@@ -127,7 +127,7 @@ Tool names are mapped onto Tracekit's policy vocabulary so the default rules app
 
     Kiro    execute_bash, execute_pwsh, read_file, fs_write, fs_append, str_replace, delete_file, list_directory,
             file_search, grep_search, web_fetch, remote_web_search, invoke_sub_agent, mcp_<server>_<tool>
-            -> Bash, Bash, Read, Write, Write, Edit, Edit (its targetFile), LS, Glob, Grep, WebFetch, WebSearch, Task,
+            -> Bash, PowerShell, Read, Write, Write, Edit, Edit (its targetFile), LS, Glob, Grep, WebFetch, WebSearch, Task,
             mcp__<server>_<tool> (Kiro joins server and tool with `_`, so a server name with `_` in it can't be split
             off); each file tool is decided on the path it reads, and a file, shell or fetch call without it is denied
 
@@ -470,12 +470,12 @@ CLINE_EVENTS = ("PreToolUse", "PostToolUse", "TaskStart", "TaskComplete", "UserP
 CLINE_FILE = "PreToolUse.ps1" if os.name == "nt" else "PreToolUse"
 CLINE_PATH_KEYS = ("path", "file_path", "filePath")
 # Kiro CLI's built-in tools (kiro.dev/docs/tools), as hooks receive them on CLI 3.3.0: the V3 ids (execute_pwsh on
-# Windows; the 2.x names, shell, read, write, are no hook ids, and a 2.x CLI reads no hook file Tracekit writes). Each
+# Windows, a PowerShell line; the 2.x names, shell, read, write, are no hook ids, and a 2.x CLI reads no hook file Tracekit writes). Each
 # file tool reads its own key (KIRO_PATH_ARG): delete_file reads `targetFile`, not `path`. A delete is an Edit, as
 # Cursor's is: the file rules read it. invoke_sub_agent is a Task: the sub-agent's own calls fire the session's hooks
 # (recorded on 3.3.0, in the same session). Its `contextFiles` ([{"path": …}]) reach the sub-agent with no read_file of
 # them (recorded): a non-empty list is denied in the hook (_blocked_kiro), and the sub-agent reads what it needs
-KIRO_TOOLS = {"execute_bash": "Bash", "execute_pwsh": "Bash", "read_file": "Read", "fs_write": "Write",
+KIRO_TOOLS = {"execute_bash": "Bash", "execute_pwsh": "PowerShell", "read_file": "Read", "fs_write": "Write",
               "fs_append": "Write", "str_replace": "Edit", "delete_file": "Edit", "list_directory": "LS",
               "file_search": "Glob", "grep_search": "Grep", "web_fetch": "WebFetch", "remote_web_search": "WebSearch",
               "invoke_sub_agent": "Task"}
@@ -997,6 +997,16 @@ def _openclaw_result_error(result):
     return None
 
 
+def _powershell_shell_line(value):
+    """Whether a Codex, Gemini or Qwen shell input uses a PowerShell-specific cmdlet or form."""
+    if isinstance(value, list) and all(isinstance(line, str) for line in value):
+        value = "\n".join(value)
+    if not isinstance(value, str):
+        return False
+    from .policy2 import powershell
+    return powershell.looks_like(value)
+
+
 def tool(harness, name, ti, *, cwd=None, code_mode=False):
     """-> (tracekit tool name, normalised input)."""
     ti = dict(_input(ti))
@@ -1135,7 +1145,8 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
             cmd = ti.get("command")
             if isinstance(cmd, list) and all(isinstance(w, str) for w in cmd):   # Codex's argv: a list of strings
                 ti["command"] = " ".join(cmd[2:] if cmd[:2] in (["bash", "-lc"], ["bash", "-c"], ["sh", "-c"]) else cmd)
-            return "Bash", ti
+            line = ti.get("command", ti.get("commands"))
+            return ("PowerShell" if _powershell_shell_line(line) else "Bash"), ti
         files = [] if name.startswith("mcp__") else _interpreter_files(ti)   # (INTERPRETER_FILE_ITEMS)
         if files:
             ti["file_path"], ti["paths"] = files[0], files
@@ -1191,6 +1202,8 @@ def tool(harness, name, ti, *, cwd=None, code_mode=False):
         return "Bash", {**ti, "command": ti["gate"]}
     if harness in ("gemini", "qwen"):
         mapped = (QWEN_TOOLS if harness == "qwen" else GEMINI_TOOLS).get(name, name)
+        if mapped == "Bash" and _powershell_shell_line(ti.get("command", ti.get("commands"))):
+            return "PowerShell", ti
         if mapped != "Bash":   # a shell command's dir_path is where it runs, not a file it reads
             lists = [ti.get(k) for k in (("paths", "include") if name == "read_many_files" else ("paths",))]
             files = list(dict.fromkeys(f for f in [ti.get(k) for k in GEMINI_PATH_ARGS] + [

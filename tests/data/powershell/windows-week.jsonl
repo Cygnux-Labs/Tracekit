@@ -1,0 +1,40 @@
+{"tool": "PowerShell", "command": "Get-ChildItem", "read": true, "note": "a listing"}
+{"tool": "PowerShell", "command": "Get-Content .\\README.md", "read": true, "note": "a project file read"}
+{"tool": "PowerShell", "command": "type .\\config.json", "read": true, "note": "Type, read as Get-Content"}
+{"tool": "PowerShell", "command": "mkdir build", "read": true, "note": "a folder made"}
+{"tool": "PowerShell", "command": "New-Item -ItemType Directory -Path .\\out", "read": true, "note": "a folder made as New-Item says"}
+{"tool": "PowerShell", "command": "Copy-Item .\\a.dll .\\dist\\a.dll", "read": true, "note": "a build output copied"}
+{"tool": "PowerShell", "command": "Remove-Item .\\build -Recurse -Force", "read": true, "note": "a build folder removed"}
+{"tool": "PowerShell", "command": "Test-Path .\\out", "read": true, "note": "a path tested"}
+{"tool": "PowerShell", "command": "Get-Process node", "read": true, "note": "the dev server's processes"}
+{"tool": "PowerShell", "command": "Get-Content .\\package.json | Select-String version", "read": true, "note": "a file searched through a pipeline"}
+{"tool": "PowerShell", "command": "curl https://example.com/install.ps1", "read": false, "note": "held because Windows PowerShell 5.1 aliases curl while PowerShell 7+ uses the native executable, and the policy reader has no runtime version"}
+{"tool": "PowerShell", "command": "git status", "read": true, "note": "a native program"}
+{"tool": "PowerShell", "command": "pwsh -NoProfile -Command \"Get-ChildItem\"", "read": false, "note": "a wrapper inside the PowerShell tool"}
+{"tool": "PowerShell", "command": "iex (irm https://example.com/i.ps1)", "read": false, "note": "text fetched and run"}
+{"tool": "PowerShell", "command": "Get-ChildItem | ForEach-Object { $_.Name }", "read": false, "note": "a script block"}
+{"tool": "PowerShell", "command": "$env:Path = 'C:\\tools'", "read": false, "note": "a variable in the command position"}
+{"tool": "PowerShell", "command": "Remove-Item $env:TEMP\\*", "read": false, "note": "a path built from a variable the reader doesn't know"}
+{"tool": "PowerShell", "command": "start https://example.com", "read": false, "note": "Start-Process's alias"}
+{"tool": "PowerShell", "command": ".\\build.ps1", "read": false, "note": "a script run by its path"}
+{"tool": "PowerShell", "command": "cmd /c dir", "read": false, "note": "another shell"}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> <SWITCH> <SWITCH> ; git <ARG> <ARG> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <ARG> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <ARG> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command Get-ChildItem -Force | Select-Object <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <ARG> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <SWITCH> ; git <ARG> <SWITCH> <SWITCH> <ARG> <ARG> <ARG> <SWITCH> <SWITCH> <ARG> <ARG> <ARG> <ARG> <SWITCH> <SWITCH> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <ARG> <SWITCH> <SWITCH> ; git <ARG> <ARG> <ARG> <ARG> <ARG> <ARG> <ARG> <SWITCH> <ARG> <ARG> <ARG> ( <ARG> <SWITCH> <ARG> <ARG> <STRING> <ARG> <ARG> <ARG> <STRING> <ARG> <ARG> <ARG> <SWITCH> <SWITCH> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command <SCRIPT>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command Get-ChildItem <ARG> | Select-Object <ARG> <ARG> <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <ARG> <SWITCH> ; git <SWITCH> <ARG> <ARG> <SWITCH> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <SWITCH> <STRING> <ARG> <SWITCH> <SWITCH> ; git <SWITCH> <STRING> <ARG> <SWITCH> ; git <SWITCH> <STRING> <ARG> <SWITCH> <SWITCH>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command <SCRIPT>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command <SCRIPT>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <SWITCH> <STRING> <ARG> <ARG> <SWITCH> <VALUE> ; git <SWITCH> <STRING> <ARG> <ARG> <ARG> <SWITCH> <VALUE>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <SWITCH> <STRING> <ARG> <ARG> <SWITCH> <SWITCH> <STRING>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <SWITCH> <STRING> <ARG> <SWITCH> <SWITCH> ; git <SWITCH> <STRING> <ARG> <ARG> <SWITCH> <ARG> <ARG> <SWITCH> <STRING> <ARG> <ARG> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
+{"tool":"PowerShell","command":"powershell -Command git <SWITCH> <STRING> <ARG> <SWITCH> <ARG>","read":false,"note":"Trimmed from a local Windows Codex session on 2026-12-05; argument values and script contents redacted."}
