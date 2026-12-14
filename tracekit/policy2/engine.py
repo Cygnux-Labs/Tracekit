@@ -19,7 +19,7 @@ import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 
 from .. import privacy
-from . import classes, grammar, shell, source as source_reader
+from . import classes, grammar, powershell, shell, source as source_reader
 from .lazyre import re
 from .compile import (APPROVER_RULES, BOUND_TYPES, CLASSES, LABELS_FIELD, RUN_LABELS, SECTIONS, anycase, canonical,
                       labels_subject, literals, policy_hash, prefixes, requirements, subject_labels, translate)
@@ -504,7 +504,8 @@ class Engine:
         file (_install_reads). A line the parser can't read is unpinned."""
         args = args if isinstance(args, dict) else {"value": args}
         command = classes.extract("shell", tool, args, MAX_SUBJECT).get("command")
-        parsed = isinstance(command, str) and self._parse(args, command, [0], fallback=False)[0]
+        parsed = isinstance(command, str) and self._parse(args, command, [0], fallback=False,
+                                                          dialect=self._dialect(tool))[0]
         if not parsed:
             return "the install can't be read", None
         read = _install_reads(parsed[0], parsed[2])
@@ -535,7 +536,7 @@ class Engine:
                 if rid == "TK-SHELL-PARSE":
                     kind = [call]
                 else:
-                    parsed, _ = self._parse(args, command, [0], fallback=False)
+                    parsed, _ = self._parse(args, command, [0], fallback=False, dialect=self._dialect(tool))
                     pairs = [(how, _source(v)) for how, v in (
                         _package_indexes(parsed[0], parsed[2], kinds=True) if parsed else [])]
                     if any(v is None for _, v in pairs):
@@ -688,7 +689,8 @@ class Engine:
                 try_fold = _fold and _pieces and not _hidden and _budget is None and (
                     (isinstance(command, str) and "for " in command) or
                     (isinstance(command, list) and any(isinstance(c, str) and "for " in c for c in command)))
-                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces, fold=try_fold)
+                parsed, unread = self._parse(args, command, work, fallback=not _hidden, pieces=_pieces,
+                                             fold=try_fold, dialect=self._dialect(tool))
                 parse_end = work[0]
                 if try_fold and unread:
                     return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
@@ -696,6 +698,12 @@ class Engine:
                 fold_ratio = parsed[5].get("fold_ratio", 1.0) if folded else 1.0
                 if folded and parsed[5].get("fold_unsafe"):
                     return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
+                if parsed is not None and parsed[5:] and parsed[5].get("powershell_unread"):
+                    # The pack's unknown-tool section is the floor for text this reader cannot safely understand.
+                    section = self.policy.get("unknown_tools")
+                    if section in SECTIONS and "TK-PS-UNREAD" not in hits[section]:
+                        hits[section].append("TK-PS-UNREAD")
+                    cause = cause or "powershell " + parsed[5]["powershell_unread"][0]
                 if _hidden and unread:   # (the parser can't read it as a command)
                     return {"verdict": "allow", "rule_ids": [], "policy_hash": self.policy_hash, "engine": self.engine,
                             "unparsed": True}
@@ -708,7 +716,7 @@ class Engine:
                 held = next((c for c in parsed[0] if c["opaque"] and not _SCHEDULED.intersection(c["via"])), None)
                 if unread or held:
                     hits[on_parse_error].append("TK-SHELL-PARSE")
-                    cause = unread or _unread_cause(held)
+                    cause = cause or unread or _unread_cause(held)
                 elif parsed[5:] and parsed[5].get("pieces_cut"):   # loop values the budget left unread
                     hits[on_parse_error].append("TK-SHELL-PARSE")
                     cause = "budget"
@@ -997,7 +1005,8 @@ class Engine:
             return self.decide(tool, args, cls, untrusted, _hidden, _budget, _pieces, labels, _fold=False)
         if is_shell and on_parse_error == "ask" and written and not nondeterministic and not _hidden and not same \
                 and (not isinstance(command, str) or _SECOND.search(command)):
-            parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces)[0], {}
+            parsed, memo = self._parse(args, command, work, readings=False, pieces=_pieces,
+                                       dialect=self._dialect(tool))[0], {}
             for entry in written:
                 try:
                     if hit(entry, parsed, memo, []) is None and work[0] <= shell.MAX_WORK:
@@ -1306,7 +1315,12 @@ class Engine:
                 return True
         return False
 
-    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
+    @staticmethod
+    def _dialect(tool):
+        """The shell language a tool's command line is written in."""
+        return "powershell" if isinstance(tool, str) and tool.casefold() == "powershell" else None
+
+    def _parse(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False, dialect=None):
         """(shell.analyse() of a shell call, or what _plain() reads of one the parser can't read; why it can't, its
         ParseError's cause, else None). `readings`: False reads the command only as written (shell.analyse); `work`:
         the decision's budget (shell.charge), which _plain() spends too. `fallback`: False leaves _plain() out (None
@@ -1314,21 +1328,21 @@ class Engine:
         shell runs it (LangChain's ShellTool), and each entry on its own too, as its own shell runs it (OpenAI's shell
         tool, Cline's run_commands), where an open quote, a trailing \\ or a here-doc in one can't hide the next: the
         call is decided on what either reading finds. `pieces`: shell.analyse's."""
-        parts = [self._parse_one(args, command, work, readings, fallback, pieces, fold)]
+        parts = [self._parse_one(args, command, work, readings, fallback, pieces, fold, dialect)]
         for c in commands_each(args):
-            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces, fold))
+            parts.append(self._parse_one({"command": c}, c, work, readings, fallback, pieces, fold, dialect))
         return parts[0] if len(parts) == 1 else (None if any(p is None for p, _ in parts) else
                                                  joined_readings([p for p, _ in parts]),
                                                  next((c for _, c in parts if c), None))
 
-    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False):
+    def _parse_one(self, args, command, work, readings=True, fallback=True, pieces=True, fold=False, dialect=None):
         """_parse's reading of one shell call as written."""
         # a file a line writes text into, as written and resolved (_normal: C:\u\.bashrc is C:/u/.bashrc)
         target = (lambda t: any(p.search(_text(f.casefold())) for f in {t, _normal(t)}
                                 for p in self._persistent_targets)) if self._persistent_targets else None
         start = work[0]
         try:
-            return _shell(args, target, readings, work, pieces, fold), None
+            return _shell(args, target, readings, work, pieces, fold, dialect), None
         except shell.ParseError as e:
             if not fallback:
                 return None, e.cause
@@ -1821,7 +1835,10 @@ def joined_readings(parts):
     learned (shell._learned) when every one has it."""
     out = [[x for p in parts for x in p[i]] for i in range(5)]
     if all(len(p) > 5 for p in parts):
-        learned = [p[5] for p in parts]
+        learned = [dict(p[5]) for p in parts]
+        if any("powershell_unread" in d for d in learned):
+            for d in learned:
+                d.setdefault("powershell_unread", [])
         out.append({k: (any(d[k] for d in learned) if isinstance(learned[0][k], bool) else
                         max(d[k] for d in learned) if isinstance(learned[0][k], (int, float)) else
                         set().union(*(d[k] for d in learned)) if isinstance(learned[0][k], set) else
@@ -1830,15 +1847,17 @@ def joined_readings(parts):
     return tuple(out)
 
 
-def _shell(args, persistent_target=None, readings=True, work=None, pieces=True, fold=False):
-    """shell.analyse() of a shell call: (commands, normalised lines, other words that name something, files
-    redirections write, code). `command` or `cmd` is a command line or an argv list; `commands` (OpenAI's shell tool)
-    a list of command lines. Anything else, or more than one of them, raises ParseError."""
+def _shell(args, persistent_target=None, readings=True, work=None, pieces=True, fold=False, dialect=None):
+    """Read a shell call with the selected dialect; preserve POSIX loop folding."""
     present = [k for k in classes.SHELL_KEYS if args.get(k) is not None]
     if len(present) > 1:
         raise shell.ParseError(f"more than one command field: {present}")
     value = args[present[0]] if present else ""
     strings = isinstance(value, list) and value and all(isinstance(a, str) for a in value)
+    if dialect == "powershell":
+        if not isinstance(value, str):
+            raise shell.ParseError("the command is not a PowerShell line")
+        return powershell.analyse(value, persistent_target, readings, work, pieces=pieces)
     if isinstance(value, str):
         return shell.analyse(value, persistent_target, readings, work, pieces=pieces, fold=fold)
     if strings and present == ["commands"]:

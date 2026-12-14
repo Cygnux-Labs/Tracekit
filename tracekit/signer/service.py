@@ -661,16 +661,16 @@ def evaluate(policy, tool, args, hint=None, untrusted=None):
                     for i in [i for i, c in enumerate(rest) if c == sep][:8]]
             d = _stricter(d, policy.decide(tool, args, "unknown", untrusted))
         elif tool.casefold() == "powershell":
-            # Claude Code's PowerShell tool (in any case) is an unknown tool (held on the server packs), and is also read as a
-            # shell line, which counts only where a deny or ask rule of the pack matches it: PowerShell's own
-            # syntax, which bash can't read, isn't held for that alone (TK-SHELL-PARSE is no pack rule)
-            token = shell.POWERSHELL.set(True)   # (rm and rmdir are Remove-Item there)
-            try:
-                b = policy.decide("Bash", args, untrusted=untrusted)
-            finally:
-                shell.POWERSHELL.reset(token)
-            d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
-                else _carry(policy, d, b)
+            # Readable calls already went through the PowerShell translator above. Re-read only an unread call as Bash
+            # so any legacy deny/ask backstop it still matches remains in force, without reading each cmdlet twice.
+            if "TK-PS-UNREAD" in d["rule_ids"]:
+                token = shell.POWERSHELL.set(True)   # (rm and rmdir are Remove-Item there)
+                try:
+                    b = policy.decide("Bash", args, untrusted=untrusted)
+                finally:
+                    shell.POWERSHELL.reset(token)
+                d = _stricter(d, b) if any(sec != "flag" and r["id"] in b["rule_ids"] for sec, r, *_ in policy.rules) \
+                    else _carry(policy, d, b)
         # an MCP tool named in another case (approvalsApprove, TRACEKIT/APPROVE) is also checked with its server and
         # name in lower case, a camelCase word joined by `_`, so a rule written for snake_case reads it; a reading only
         # ever makes the decision stricter

@@ -964,8 +964,13 @@ class Routes(unittest.TestCase):
         self.expect(self.bash("claude.cmd --settings /tmp/s.json -p x", "copilot.cmd --config-dir /tmp/c -p x",
                               "COPILOT_HOME=/tmp/c copilot.ps1 -p x", "CLAUDE_CONFIG_DIR=/tmp/c CLAUDE.BAT -p x"),
                     "ask", "TK-A070")
-        self.expect(self.bash("pwsh -File ./build.ps1", "./gradlew.bat build", "claude.cmd -p 'fix the tests'"),
-                    "allow")
+        self.expect(self.bash("pwsh -File ./build.ps1", "echo hi; pwsh -File ./build.ps1"), "allow")
+        self.expect(self.bash("echo hi && powershell.exe -EncodedCommand ZgBvAG8A",
+                              "echo hi | pwsh -Command -", "echo hi; pwsh -Command Get-ChildItem"),
+                    {"dev": "ask", "coding": "ask", "server": "ask", "strict": "deny"}, "TK-SHELL-PARSE")
+        self.expect(self.bash("pwsh -Command Get-ChildItem"), "allow")
+        self.expect(self.bash("echo 'pwsh -File ./build.ps1'"), "allow")
+        self.expect(self.bash("./gradlew.bat build", "claude.cmd -p 'fix the tests'"), "allow")
 
     def test_a_script_named_for_a_builtin_or_a_reader_is_a_script_of_its_own(self):
         # the 1.7.0 review of the shims: bash never runs echo.bat as its echo, nor grep.cmd or sh.ps1 as grep or sh,

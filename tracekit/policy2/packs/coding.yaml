@@ -11,7 +11,7 @@
 # agent's file system may ignore case). Rules stay tripwires: the protection is the signer, its storage and the
 # witnesses.
 
-version: '2026.11-v2-115'
+version: '2026.12-v2-116'
 description: coding agents on a laptop (Claude Code, Codex, Cursor, Gemini)
 # laptop: a tool the pack does not map is flagged, not held; server.yaml holds it for a person (ask)
 unknown_tools: flag
@@ -19,7 +19,9 @@ unknown_tools: flag
 tools:
   Bash: shell
   Monitor: shell             # Claude Code: a background command, run in the shell Bash uses
-  # Claude Code's PowerShell tool stays unmapped: the signer also reads it as a shell line where bash reads it whole
+  # PowerShell tool calls use the bounded reader; unread forms get the pack's unknown-tool floor.
+  PowerShell: shell
+  powershell: shell
   run_shell_command: shell   # Gemini CLI
   shell: shell               # Codex, OpenAI Agents ShellTool
   local_shell: shell         # OpenAI Agents LocalShellTool
@@ -39,6 +41,7 @@ tools:
   WebFetch: http
   WebSearch: http
   'srt:request': http        # a request srt-proxy asks about (tracekit srt-decider)
+  'mcp__desktop-commander_execute_command': shell  # its command field is shell input
   'mcp__*': mcp
   'mcp:*/*': mcp
   'a2a:*': a2a               # the A2A gateway's calls (a2a:<upstream>/<method>) and run.transfer (a2a:transfer)
@@ -1551,11 +1554,10 @@ ask:
   - id: TK-A088
     class: shell
     field: command
-    # TK-F015 for PowerShell's cmdlets, whose writes and deletes bash's effects don't read (Kiro CLI's execute_pwsh is
-    # decided as Bash, and Claude Code's PowerShell tool also as a shell line). Read off the command as typed, across its
-    # lines (a here-string), as a write and a home harness path in either order: bash drops an unquoted `\` (Remove-Item
-    # $env:USERPROFILE\.kiro\x reaches the argv as $env:USERPROFILE.kirox), and drops quotes, which tell a quoted mention
-    # from a path, so neither its argv nor its normalised lines are read. The write: Set-Content, Add-Content,
+    # TK-F015 for PowerShell's cmdlets, whose writes and deletes the shell effects don't read. The PowerShell reader
+    # decides the command too, but this raw-line rule preserves the quoting and path spelling across carriers, including
+    # a here-string: an unquoted `\` may be dropped by a shell parse, and quotes distinguish content from a path. The
+    # write: Set-Content, Add-Content,
     # Clear-Content, Out-File, Tee-Object, New-Item, Remove-Item, Copy-Item, Move-Item or Rename-Item, or an alias of one
     # (sc, ac, clc, ni, ri, del, erase, rd, cpi, copy, mi, move, rni, ren), in any case, where a command or a block starts
     # (`;`, `&`, `|`, a newline, `{`, `=`, cmd's /c, bash's `command`, a module's `\`: ForEach-Object { ri … },
