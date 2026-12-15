@@ -899,7 +899,9 @@ class EndToEnd(unittest.TestCase):
         cls.repo = os.path.join(cls.dir, "repo")
         os.makedirs(os.path.join(cls.repo, "src"))
         cls.billing = os.path.join(cls.repo, "src", "billing.py")
-        assert cls.hook("SessionStart") == (0, "")
+        tx = os.path.join(cls.dir, "t.jsonl")   # Claude Code names its transcript; without one the hook records a gap
+        open(tx, "w").close()
+        assert cls.hook("SessionStart", transcript_path=tx) == (0, "")
         assert cls.hook("UserPromptSubmit", prompt="Fix the rounding bug in src/billing.py") == (0, "")
         for tool, args, tid, response in (("Write", {"file_path": cls.billing, "content": "TOTAL = 2\n"}, "w1",
                                            {"ok": True}),
