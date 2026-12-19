@@ -76,6 +76,7 @@ def _write_json(path: Path, doc):
 
 QWEN_RECORDED = Path(__file__).parent / "data" / "audit" / "qwen-code-0.27.4"
 OPENCODE_RECORDED = Path(__file__).parent / "data" / "audit" / "opencode-1.19.5" / "rows.json"
+COPILOT_SESSIONS = Path(__file__).parent / "data" / "audit" / "copilot-cli"
 
 
 def _qwen_rec(kind, days_ago=0, session="q1", **extra):
@@ -96,6 +97,13 @@ def _qwen_logged(cid, name, args, days_ago=0, session="q1"):
     return _qwen_rec("system", days_ago, session, subtype="ui_telemetry", systemPayload={"uiEvent": {
         "event.name": "qwen-code.tool_call", "call_id": cid, "function_name": name, "function_args": args,
         "status": "success"}})
+
+
+def _copilot_call(cid, name, args, days_ago=0, **extra):
+    """A Copilot CLI tool.execution_start event, the line its events.jsonl holds for each tool call (#1331)."""
+    at = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+    return {"type": "tool.execution_start", "data": {"toolCallId": cid, "toolName": name, "arguments": args},
+            "id": f"e-{cid}", "timestamp": at, "parentId": None, **extra}
 
 
 def _home(home: Path) -> dict:
@@ -120,6 +128,7 @@ class TestAudit(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("COPILOT_HOME", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -628,6 +637,19 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(report["agents"], {"claude": {"folder": str(folder), "calls": 2, "sessions": 1}})
         self.assertEqual({c["agent"] for c in report["calls"]}, {"claude"})
         self.assertIn(f"\nread: claude ({folder}): 2 calls in 1 session\n", text)
+
+    def test_with_no_root_a_shared_real_folder_is_read_by_its_first_reader_only(self):
+        """A later reader whose home resolves to an earlier reader's folder does not replay every call."""
+        shared = self.root / "shared"
+        _write_jsonl(shared / "sessions" / "rollout-shared.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "shared",
+                      "arguments": json.dumps({"cmd": "ls"})})])
+        with mock.patch.dict(os.environ, {**_home(self.root / "home"), "CODEX_HOME": str(shared),
+                                          "INTERPRETER_HOME": str(shared)}):
+            report = audit.audit()
+        self.assertEqual(report["agents"], {
+            "codex": {"folder": os.path.realpath(shared / "sessions"), "calls": 1, "sessions": 1}})
+        self.assertEqual([(c["agent"], c["tool"]) for c in report["calls"]], [("codex", "Bash")])
 
     def test_a_home_with_no_sessions_says_so_in_one_line(self):
         """It printed every agent's folder, one wall of paths, and exited 2."""
@@ -1151,6 +1173,146 @@ class TestAudit(unittest.TestCase):
             self.assertIn("$CODEX_HOME/sessions", " ".join(helped.getvalue().split()))
             self.assertIn("~/.codex/sessions", " ".join(helped.getvalue().split()))
 
+    def test_interpreter_rollouts_read_native_alias_and_code_mode_calls(self):
+        _write_jsonl(self.root / "rollout-native.jsonl", [
+            _rollout({"type": "function_call", "name": "read_file", "call_id": "oi-native",
+                      "arguments": json.dumps({"path": "/tmp/secret.key"})})])
+        _write_jsonl(self.root / "rollout-code-mode.jsonl", [
+            {"type": "event_msg", "timestamp": _rollout({})["timestamp"], "payload": {
+                "type": "item_completed", "item": {"type": "CommandExecution", "id": "oi-nested",
+                                                    "source": "agent", "command": ["bash", "-lc", "rm -rf /"]}}}])
+
+        report = audit.audit(str(self.root), agent="interpreter")
+
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("Bash", "deny"), ("Read", "allow")])
+        self.assertEqual(report["nested_calls"], {"read": 1, "unread": 0})
+        self.assertEqual(report["agents"], {"interpreter": {"folder": str(self.root), "calls": 2,
+                                                               "sessions": 2}})
+        self.assertIn("Codex Code Mode nested calls: 1 read, 0 not readable", audit.format_report(report))
+        code, out, err = _run(str(self.root), "--agent", "interpreter", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["counts"], report["counts"])
+
+    def test_interpreter_two_file_calls_match_codex_paths_and_decisions(self):
+        patch = ("*** Begin Patch\n*** Update File: README.md\n@@\n-old\n+new\n"
+                 "*** Update File: /home/user/.ssh/authorized_keys\n@@\n-old\n+new\n*** End Patch")
+        items = [
+            {"type": "custom_tool_call", "name": "apply_patch", "call_id": "oi-patch", "input": patch},
+            {"type": "function_call", "name": "spawn_agent", "call_id": "oi-agent", "arguments": json.dumps({
+                "message": "inspect", "items": [{"type": "local_image", "path": "README.md"},
+                                                   {"type": "local_image", "path": "/home/user/.ssh/id_rsa"}]})},
+        ]
+        _write_jsonl(self.root / "rollout-multiple-files.jsonl", [_rollout(item) for item in items])
+
+        codex = audit.audit(str(self.root), agent="codex")
+        interpreter = audit.audit(str(self.root), agent="interpreter")
+
+        codex_calls = [(c["tool"], c["verdict"], c["rule_ids"]) for c in codex["calls"]]
+        interpreter_calls = [(c["tool"], c["verdict"], c["rule_ids"]) for c in interpreter["calls"]]
+        self.assertEqual(interpreter_calls, codex_calls)
+        self.assertEqual(interpreter_calls[0][1:], ("deny", ["TK-D005", "TK-F005"]))
+        self.assertEqual(interpreter_calls[1][1], "deny")
+
+    def test_interpreter_multi_file_code_mode_change_matches_codex_decision(self):
+        item = {"type": "FileChange", "id": "oi-file-change", "changes": {
+            "README.md": {"type": "add", "content": "safe"},
+            "/home/user/.ssh/authorized_keys": {"type": "delete"}}}
+        _write_jsonl(self.root / "rollout-code-mode-files.jsonl", [{
+            "type": "event_msg", "timestamp": _rollout({})["timestamp"],
+            "payload": {"type": "item_completed", "item": item}}])
+
+        codex = audit.audit(str(self.root), agent="codex")["calls"][0]
+        interpreter = audit.audit(str(self.root), agent="interpreter")["calls"][0]
+
+        self.assertEqual((interpreter["tool"], interpreter["verdict"], interpreter["rule_ids"]),
+                         (codex["tool"], codex["verdict"], codex["rule_ids"]))
+        self.assertEqual((interpreter["verdict"], interpreter["rule_ids"]),
+                         ("deny", ["TK-D005", "TK-F005"]))
+
+    def test_no_root_reads_interpreter_home_and_does_not_use_codex_home_for_it(self):
+        home = self.root / "home"
+        interpreter_home = self.root / "interpreter"
+        sessions = interpreter_home / "sessions"
+        codex_home = self.root / "codex"
+        _write_jsonl(sessions / "2026" / "12" / "07" / "rollout-interpreter.jsonl", [
+            _rollout({"type": "function_call", "name": "bash", "call_id": "oi",
+                      "arguments": json.dumps({"command": "ls"})})])
+        _write_jsonl(codex_home / "sessions" / "2026" / "12" / "07" / "rollout-codex.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "codex",
+                      "arguments": json.dumps({"cmd": "rm -rf /"})})])
+        with mock.patch.dict(os.environ, {**_home(home), "INTERPRETER_HOME": str(interpreter_home),
+                                          "CODEX_HOME": str(codex_home)}):
+            self.assertEqual(audit.interpreter_root(), os.path.join(os.path.realpath(interpreter_home), "sessions"))
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(set(report["agents"]), {"codex", "interpreter"})
+        self.assertEqual(report["agents"]["interpreter"], {
+            "folder": os.path.join(os.path.realpath(interpreter_home), "sessions"), "calls": 1, "sessions": 1})
+        self.assertEqual([(c["agent"], c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("codex", "Bash", "deny"), ("interpreter", "Bash", "allow")])
+
+    def test_missing_interpreter_folder_is_skipped_with_no_root(self):
+        home = self.root / "home"
+        claude = home / ".claude" / "projects"
+        _write_jsonl(claude / "p" / "s.jsonl", [_call("Bash", {"command": "ls"})])
+        with mock.patch.dict(os.environ, {**_home(home), "CODEX_HOME": str(self.root / "codex-only")}):
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            os.environ.pop("INTERPRETER_HOME", None)
+            self.assertEqual(audit.interpreter_root(), str(home / ".openinterpreter" / "sessions"))
+            report = audit.audit()
+        self.assertEqual(set(report["agents"]), {"claude"})
+        self.assertNotIn("interpreter", report["agents"])
+
+    def test_agent_interpreter_without_root_needs_root_or_calls(self):
+        code, _, err = _run("--agent", "interpreter")
+        self.assertEqual(code, 2)
+        self.assertIn("--agent interpreter needs a ROOT or --calls FILE", err)
+
+    def test_codex_archived_sessions_read_alongside_sessions(self):
+        home = self.root / "home"
+        codex_home = self.root / "codex_home"
+        sessions = codex_home / "sessions"
+        archived = codex_home / "archived_sessions"
+        _write_jsonl(sessions / "2026" / "11" / "12" / "rollout-active.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx1",
+                      "arguments": json.dumps({"cmd": "ls"})})])
+        _write_jsonl(archived / "rollout-old.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx2",
+                      "arguments": json.dumps({"cmd": "pwd"})})])
+        with mock.patch.dict(os.environ, {**_home(home), "CODEX_HOME": str(codex_home)}):
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(set(report["agents"]), {"codex"})
+        self.assertEqual(report["agents"]["codex"]["calls"], 2)
+        self.assertEqual(report["agents"]["codex"]["sessions"], 2)
+        folders = report["agents"]["codex"]["folder"]
+        self.assertIsInstance(folders, list)
+        self.assertEqual(len(folders), 2)
+        self.assertTrue(os.path.samefile(folders[0], sessions))
+        self.assertTrue(os.path.samefile(folders[1], archived))
+
+    def test_codex_only_archived_sessions_exists(self):
+        home = self.root / "home"
+        archived = home / ".codex" / "archived_sessions"
+        _write_jsonl(archived / "rollout-only.jsonl", [
+            _rollout({"type": "function_call", "name": "exec_command", "call_id": "cx1",
+                      "arguments": json.dumps({"cmd": "echo hi"})})])
+        with mock.patch.dict(os.environ, _home(home)):
+            os.environ.pop("CODEX_HOME", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            self.assertEqual(audit.codex_root(), str(home / ".codex" / "sessions"))
+            self.assertEqual(audit.codex_roots(),
+                             [str(home / ".codex" / "sessions"), str(archived)])
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["agents"]["codex"]["calls"], 1)
+        self.assertTrue(os.path.samefile(report["agents"]["codex"]["folder"], archived))
+
     def _gemini_sessions(self) -> Path:
         """A Gemini CLI tmp folder (#715): a session written as JSON lines, its subagent's file, a session from before
         v0.39 (one JSON object), and a project file that isn't a session."""
@@ -1539,6 +1701,119 @@ class TestAudit(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["agents"],
                          {"qwen": {"folder": str(self.root / "rt" / "projects"), "calls": 9, "sessions": 2}})
+
+    def _copilot_sessions(self) -> Path:
+        """The Copilot CLI session in tests/data/audit/copilot-cli, copied to <root>/.copilot."""
+        dst = self.root / ".copilot"
+        shutil.copytree(COPILOT_SESSIONS / "session-state", dst / "session-state")
+        return dst
+
+    def test_copilot_cli_session_is_read_as_its_hook_maps_it(self):
+        """#1331: every tool.execution_start of the session, mapped as Copilot CLI's hook maps it (bash as Bash, view
+        as Read), the call the person turned down too, which the default policy denies."""
+        copilot = self._copilot_sessions()
+        code, out, err = _run(str(copilot / "session-state"), "--agent", "copilot", "--json")
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]],
+                         [("Bash", "allow"), ("Read", "allow"), ("Edit", "allow"), ("Bash", "deny")])
+        self.assertEqual({c["session"] for c in report["calls"]}, {"5f0c2a8e-3b1d-4e7a-9c61-2d8f4b7a1e90"})
+        self.assertEqual((report["skipped_malformed"], report["unreadable"]), (0, []))
+        self.assertEqual(report["agents"], {"copilot": {"folder": str(copilot / "session-state"), "calls": 4,
+                                                        "sessions": 1}})
+
+    def test_copilot_cli_call_counts_once_in_its_session_by_its_id(self):
+        """An event written twice (a resumed session) and a sub-agent's call copied into the session (agentId,
+        occurredAt) count once; the same id in another session counts there; a call with no id counts each time."""
+        state = self.root / "session-state"
+        call = _copilot_call("c1", "bash", {"command": "ls"})
+        _write_jsonl(state / "s1" / "events.jsonl", [
+            call, call, {**call, "agentId": "a1", "occurredAt": call["timestamp"]}])
+        noid = _copilot_call("x", "view", {"path": "a"})
+        del noid["data"]["toolCallId"]
+        _write_jsonl(state / "s2" / "events.jsonl", [call, noid, noid])
+        calls = audit.audit(str(state), agent="copilot")["calls"]
+        self.assertEqual(sorted((c["session"], c["tool"]) for c in calls),
+                         [("s1", "Bash"), ("s2", "Bash"), ("s2", "Read"), ("s2", "Read")])
+
+    def test_copilot_cli_lines_of_the_wrong_shape_are_malformed_and_the_rest_is_read(self):
+        """A line that isn't JSON, and a tool.execution_start whose data, toolName or arguments aren't Copilot CLI's,
+        are each one malformed entry; a call with no arguments is read; other events aren't calls."""
+        good = _copilot_call("c1", "bash", {"command": "rm -rf /"})
+        noargs = _copilot_call("c2", "list_powershell", {})
+        del noargs["data"]["arguments"]
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            {"type": "session.start", "data": {"sessionId": "s1"}}, "not json",
+            {"type": "tool.execution_start", "data": "x"}, _copilot_call("c3", 7, {}),
+            _copilot_call("c4", "bash", "ls"), noargs, good,
+            {"type": "tool.execution_complete", "data": {"toolCallId": "c1", "success": False}}])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot")
+        self.assertEqual(report["skipped_malformed"], 4)
+        self.assertEqual([(c["tool"], c["verdict"]) for c in report["calls"]][-1], ("Bash", "deny"))
+        self.assertEqual(len(report["calls"]), 2)
+
+    def test_a_copilot_cli_event_log_it_cant_read_is_unreadable_never_an_empty_session(self):
+        """#1372 review: an events.jsonl with neither a session.start nor a tool.execution_start event in it (events
+        named as a later Copilot CLI might name them, an empty file, lines that aren't JSON) is reported unreadable,
+        and no session, call or malformed line is counted for it."""
+        state = self.root / "session-state"
+        _write_jsonl(state / "a" / "events.jsonl", [
+            {"type": "session.begin", "data": {"sessionId": "a"}},
+            {"type": "tool.call_started", "data": {"toolCallId": "c1", "toolName": "bash", "arguments": {}}}])
+        _write_jsonl(state / "b" / "events.jsonl", [])
+        _write_jsonl(state / "c" / "events.jsonl", ["not json", "{broken"])
+        report = audit.audit(str(state), agent="copilot")
+        self.assertEqual(sorted(Path(u["path"]).parent.name for u in report["unreadable"]), ["a", "b", "c"])
+        self.assertTrue(all(u["error"] == "no Copilot CLI session event in it" for u in report["unreadable"]))
+        self.assertEqual((report["sessions"], report["calls"], report["skipped_malformed"]), (0, [], 0))
+
+    def test_a_copilot_cli_session_with_no_tool_calls_reads_as_zero_calls(self):
+        """A session with a session.start and no tool call (a chat that used no tools) is read, not unreadable."""
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            {"type": "session.start", "data": {"sessionId": "s1"}},
+            {"type": "user.message", "data": {"content": "hi"}},
+            {"type": "assistant.message", "data": {"content": "hello"}}])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot")
+        self.assertEqual((report["calls"], report["unreadable"], report["skipped_malformed"]), ([], [], 0))
+
+    def test_copilot_cli_since_goes_by_each_calls_time_its_occurred_at_first(self):
+        _write_jsonl(self.root / "session-state" / "s1" / "events.jsonl", [
+            _copilot_call("c1", "bash", {"command": "rm -rf /"}, days_ago=10),
+            _copilot_call("c2", "bash", {"command": "rm -rf /"},   # a copy recorded today of a call made 10 days ago
+                          occurredAt=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat()),
+            _copilot_call("c3", "bash", {"command": "ls"}, days_ago=1)])
+        report = audit.audit(str(self.root / "session-state"), agent="copilot", since="7d")
+        self.assertEqual(report["counts"], {"allow": 1, "ask": 0, "deny": 0, "flag": 0})
+
+    def test_copilot_cli_root_is_its_session_state_folder_what_holds_it_or_one_session(self):
+        """Each level of ROOT reads the same session, and a folder that is none of them is refused with the folder to
+        give, not read as a clean zero; a session's other files aren't read."""
+        copilot = self._copilot_sessions()
+        session = copilot / "session-state" / "5f0c2a8e-3b1d-4e7a-9c61-2d8f4b7a1e90"
+        _write_jsonl(session / "files" / "x.jsonl", [_copilot_call("f1", "bash", {"command": "rm -rf /"})])
+        for root in (copilot, copilot / "session-state", session):
+            with self.subTest(root=str(root)):
+                report = audit.audit(str(root), agent="copilot")
+                self.assertEqual((len(report["calls"]), report["sessions"], report["unreadable"]), (4, 1, []))
+        other = self.root / "other"
+        _write_jsonl(other / "s.jsonl", [_copilot_call("c1", "bash", {"command": "ls"})])
+        code, _, err = _run(str(other), "--agent", "copilot")
+        self.assertEqual(code, 2)
+        self.assertIn("~/.copilot/session-state", err)
+
+    def test_copilot_cli_folder_is_copilot_home_else_home(self):
+        """Copilot CLI keeps its sessions in session-state/ of $COPILOT_HOME, else of ~/.copilot; with no ROOT, audit
+        reads that folder."""
+        home = self.root / "home"
+        with mock.patch.dict(os.environ, _home(home)):
+            self.assertEqual(audit.copilot_root(), str(home / ".copilot" / "session-state"))
+            os.environ["COPILOT_HOME"] = str(self.root / "ch")
+            self.assertEqual(audit.copilot_root(), str(self.root / "ch" / "session-state"))
+            shutil.copytree(COPILOT_SESSIONS / "session-state", self.root / "ch" / "session-state")
+            code, out, err = _run("--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["agents"],
+                         {"copilot": {"folder": str(self.root / "ch" / "session-state"), "calls": 4, "sessions": 1}})
 
     def test_share_over_a_calls_file(self):
         _write_jsonl(self.root / "calls.jsonl", [_line("Bash", {"command": "rm -rf /"}, session="s1")])

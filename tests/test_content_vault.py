@@ -277,6 +277,270 @@ class On(Vault):
         self.assertEqual(self.get(cseq), [{"seq": cseq, "state": "erased"}])
         [e] = [e for e in self.signer_records() if e["type"] == "content.erased"]
         self.assertEqual(e["data"], {"run_id": self.run["run_id"], "reason": "retention: kept 30 days", "by": "signer"})
+        self.assertEqual(os.listdir(os.path.dirname(self.s.log.storage._vault(self.s.log.log_id, self.run["tenant"],
+                                                                              self.run["run_id"], "key"))), ["key"])
+
+    def test_long_run_keeps_recent_content_and_prunes_only_old_records(self):
+        """#1393: a run registered N+1 days ago that is still writing today keeps its recent content and loses only
+        records older than retention_days, on both the default signer (30d) and the dev signer (DEV_RETENTION_DAYS)."""
+        t0 = 1_700_000_000.0
+        for label, extra, isolation, days in (
+                ("default", {}, None, svc.CONTENT["retention_days"]),
+                ("dev", svc.dev_content(), "same-user", svc.DEV_RETENTION_DAYS)):
+            with self.subTest(label):
+                d = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, d, True)
+                clock = [t0]
+                with mock.patch("time.time", lambda: clock[0]):
+                    s = svc.SignerService(d, content=extra.get("content", {"retain": True}),
+                                          authorize={**(extra.get("authorize") or {}),
+                                                     "token:investigator": ["content_read", "content_erase"]},
+                                          isolation=isolation)
+                    self.addCleanup(s.close)
+                    run = s.register_run({"request_id": "reg-0", "agent": {"name": "long-session"}})
+                    seq_n = [0]
+
+                    def call_tool(cmd, out, tcid):
+                        seq_n[0] += 1
+                        dec = s.decide({"request_id": f"d-{seq_n[0]}", "run_id": run["run_id"],
+                                        "run_token": run["run_token"], "stream": "s", "client_seq": seq_n[0] - 1,
+                                        "tool_call_id": tcid, "tool": "Bash", "args_source": "parsed",
+                                        "args": {"cmd": cmd}})
+                        seq_n[0] += 1
+                        comp = s.complete({"request_id": f"c-{seq_n[0]}", "run_id": run["run_id"],
+                                           "run_token": run["run_token"], "stream": "s", "client_seq": seq_n[0] - 1,
+                                           "tool_call_id": tcid, "decision_id": dec["decision_id"], "status": "ok",
+                                           "result": {"out": out},
+                                           "args_digest": event_hash({"tool": "Bash", "args": {"cmd": cmd}})})
+                        return dec["run_seq"], comp["run_seq"]
+
+                    old_d, old_c = call_tool("uname", "day0", "t-old")
+                    # N + 1 days later, the same long-running session is still recording calls today
+                    clock[0] = t0 + (days + 1) * DAY
+                    new_d, new_c = call_tool("pwd", "today", "t-new")
+                    self.assertFalse(s.expire_content(now=clock[0]))
+                    got = s.call(READER, "content_get", {"run_id": run["run_id"],
+                                                         "seqs": [0, old_d, old_c, new_d, new_c],
+                                                         "purpose": "case-1393"})["items"]
+                    self.assertEqual(got[0], {"seq": 0, "state": "not_retained"})
+                    self.assertEqual(got[1], {"seq": old_d, "state": "erased"})
+                    self.assertEqual(got[2], {"seq": old_c, "state": "erased"})
+                    self.assertEqual(got[3]["content"], {"cmd": "pwd"})
+                    self.assertEqual(got[4]["content"], {"result": {"out": "today"}})
+                    # recent records still open their commitments
+                    events = {r["event"]["run_seq"]: r["event"]
+                              for r in s.log.storage.iter_run(run["tenant"], run["run_id"])}
+                    self.assertTrue(self.opens(got[3], event_hash({"tool": "Bash", "args": got[3]["content"]}),
+                                               events[new_d]))
+                    self.assertTrue(self.opens(got[4], "sha256:" + hashlib.sha256(canonical(got[4]["content"])).hexdigest(),
+                                               events[new_c]))
+                    # signed content.erased records the partial prune
+                    erased = [r["event"]["data"] for r in s.log.storage.iter_run(run["tenant"], "tracekit/signer")
+                              if r["event"]["type"] == "content.erased"]
+                    self.assertEqual(len(erased), 1)
+                    self.assertEqual(erased[0]["run_id"], run["run_id"])
+                    self.assertEqual(erased[0]["by"], "signer")
+                    self.assertIn(f"retention: kept {days} days", erased[0]["reason"])
+                    self.assertIn("2 record(s)", erased[0]["reason"])
+                    # the run stays writable and retains new content after partial pruning
+                    clock[0] += 3600
+                    later_d, later_c = call_tool("date", "later", "t-later")
+                    self.assertEqual(
+                        s.call(READER, "content_get", {"run_id": run["run_id"], "seqs": [later_d, later_c],
+                                                       "purpose": "case-1393"})["items"][1]["content"],
+                        {"result": {"out": "later"}})
+                    # another sweep before recent records age out does no work
+                    with mock.patch.object(s.log.storage, "content_expire_run",
+                                           wraps=s.log.storage.content_expire_run) as exp:
+                        self.assertFalse(s.expire_content(now=clock[0]))
+                    exp.assert_not_called()
+                    # once every record is past retention, the run is erased whole just like a short run
+                    clock[0] += (days + 1) * DAY
+                    self.assertFalse(s.expire_content(now=clock[0]))
+                    all_erased = s.call(READER, "content_get", {"run_id": run["run_id"],
+                                                                "seqs": [old_d, new_d, later_c],
+                                                                "purpose": "case-1393"})["items"]
+                    self.assertEqual([i["state"] for i in all_erased], ["erased", "erased", "erased"])
+                    self.assertEqual(os.listdir(os.path.dirname(
+                        s.log.storage._vault(s.log.log_id, run["tenant"], run["run_id"], "key"))), ["key"])
+
+    def test_pre_upgrade_vault_without_index_expires_and_keeps_newer_records(self):
+        """A vault directory written before per-record index files existed falls back to key.stored for old blobs
+        while keeping any newly recorded content."""
+        t0 = 1_700_000_000.0
+        self.s.close()
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.open()
+            old_d, old_c = self.tool({"cmd": "ls"}, {"out": "old"}, tcid="t1")
+            # simulate a pre-upgrade run directory without an index file
+            os.unlink(self.s.log.storage._vault(self.s.log.log_id, self.run["tenant"], self.run["run_id"], "index"))
+            clock[0] = t0 + 31 * DAY
+            new_d, new_c = self.tool({"cmd": "pwd"}, {"out": "new"}, tcid="t2")
+            self.s.expire_content(now=clock[0])
+            got = self.get(old_d, old_c, new_d, new_c)
+            self.assertEqual([i.get("state") for i in got[:2]], ["erased", "erased"])
+            self.assertEqual(got[2]["content"], {"cmd": "pwd"})
+            self.assertEqual(got[3]["content"], {"result": {"out": "new"}})
+
+    def test_content_put_appends_index_before_writing_blob(self):
+        """Index line lands before the blob so a crash between them leaves a harmless orphan index line (dropped on
+        the next prune) rather than an unindexed blob dated to the run's oldest `stored` timestamp and erased early."""
+        from tracekit.storage import file as file_store
+        t0 = 1_700_000_000.0
+        self.s.close()
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.open(content={"retain": True, "retention_days": 7})
+            st, log_id, key = self.s.log.storage, self.s.log.log_id, (self.run["tenant"], self.run["run_id"])
+            old_d, old_c = self.tool({"cmd": "uname"}, {"out": "day0"}, tcid="t-day0")
+            # On day 6, record write ordering and simulate a crash between index append and blob write on one call.
+            clock[0] = t0 + 6 * DAY
+            order = []
+            orig_append, orig_write = st._vault_index_append, file_store._write_new
+            vault = os.path.dirname(st._vault(log_id, *key, "index"))
+
+            def rec_append(path, seq, now):
+                order.append(("index", seq))
+                return orig_append(path, seq, now)
+
+            def fail_blob_once(path, data):
+                if os.path.dirname(path) == vault:   # the signer's checkpoint timer writes its note through here too
+                    order.append(("blob", os.path.basename(path)))
+                    if os.path.basename(path) == str(old_c + 1):
+                        raise OSError("simulated crash before blob write")
+                return orig_write(path, data)
+
+            with mock.patch.object(st, "_vault_index_append", rec_append), \
+                    mock.patch.object(file_store, "_write_new", fail_blob_once):
+                crashed_d, ok_c = self.tool({"cmd": "pwd"}, {"out": "day6"}, tcid="t-day6")
+            self.assertEqual(order[:4], [("index", crashed_d), ("blob", str(crashed_d)),
+                                         ("index", ok_c), ("blob", str(ok_c))])
+            # The crashed decision left an index line without a blob (not_retained); the completed result landed whole.
+            self.assertIsNone(st.content_get(log_id, *key, crashed_d))
+            idx_before = open(st._vault(log_id, *key, "index"), encoding="ascii").read()
+            self.assertIn(f"{crashed_d} ", idx_before)
+            self.assertEqual(self.get(crashed_d, ok_c)[0], {"seq": crashed_d, "state": "not_retained"})
+            self.assertEqual(self.get(ok_c)[0]["content"], {"result": {"out": "day6"}})
+            # On day 7+1h (past 7-day retention for day 0, still 6 days left for day 6): day 0 expires, the orphan
+            # index line is dropped cleanly, and day 6's blob is kept rather than erased early.
+            clock[0] = t0 + 7 * DAY + 3600
+            self.assertFalse(self.s.expire_content(now=clock[0]))
+            got = self.get(old_d, old_c, crashed_d, ok_c)
+            self.assertEqual([i.get("state") for i in got[:3]], ["erased", "erased", "not_retained"])
+            self.assertEqual(got[3]["content"], {"result": {"out": "day6"}})
+            idx_after = open(st._vault(log_id, *key, "index"), encoding="ascii").read()
+            self.assertNotIn(f"{crashed_d} ", idx_after)
+            self.assertIn(f"{ok_c} ", idx_after)
+
+    def test_failed_partial_prune_writes_no_record_and_retry_prunes(self):
+        t0 = 1_700_000_000.0
+        self.s.close()
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.open()
+            old_d, old_c = self.tool({"cmd": "ls"}, {"out": "old"}, tcid="t1")
+            clock[0] = t0 + 31 * DAY
+            new_d, new_c = self.tool({"cmd": "pwd"}, {"out": "new"}, tcid="t2")
+            with mock.patch.object(type(self.s.log.storage), "content_expire_run",
+                                   side_effect=OSError(28, "No space left")), \
+                    self.assertRaises(RPCError) as cm:
+                self.s.expire_content(now=clock[0])
+            self.assertEqual(cm.exception.code, "unavailable")
+            self.assertEqual([e for e in self.signer_records() if e["type"] == "content.erased"], [])
+            self.assertEqual(self.get(old_c)[0]["content"], {"result": {"out": "old"}})
+            self.s.expire_content(now=clock[0])
+            self.assertEqual(self.get(old_d, old_c, new_d, new_c)[1]["state"], "erased")
+            self.assertEqual(self.get(new_c)[0]["content"], {"result": {"out": "new"}})
+            self.assertEqual(len([e for e in self.signer_records() if e["type"] == "content.erased"]), 1)
+
+    def test_expiry_sweep_stays_bounded_on_a_large_store(self):
+        """A sweep skips fresh runs without reading them, caps each pass to `limit` records/runs across both long runs
+        and backlogs of expired runs, and lets _tick_loop drain remaining batches on subsequent ticks."""
+        t0 = 1_700_000_000.0
+        self.s.close()
+        clock = [t0]
+        with mock.patch("time.time", lambda: clock[0]):
+            self.open()
+            # 12 expired short runs + 1 long run with 12 expired blobs + 20 fresh runs
+            st, log_id = self.s.log.storage, self.s.log.log_id
+            long_run = self.run
+            old_seqs = []
+            for i in range(6):
+                d_s, c_s = self.tool({"cmd": f"old-{i}"}, {"out": f"v-{i}"}, tcid=f"old-{i}")
+                old_seqs.extend((d_s, c_s))
+            short_runs = []
+            for i in range(12):
+                r = self.s.register_run({"request_id": f"sr-{i}", "agent": {"name": "a"}})
+                self.s.observe({"request_id": f"so-{i}", "run_id": r["run_id"], "run_token": r["run_token"],
+                                "stream": "s", "client_seq": 0, "source": "inbox", "trust": "trusted",
+                                "value": {"i": i}})
+                short_runs.append(r["run_id"])
+            clock[0] = t0 + 31 * DAY
+            new_d, new_c = self.tool({"cmd": "today"}, {"out": "kept"}, tcid="today")
+            for i in range(20):
+                r = self.s.register_run({"request_id": f"fr-{i}", "agent": {"name": "a"}})
+                self.s.observe({"request_id": f"fo-{i}", "run_id": r["run_id"], "run_token": r["run_token"],
+                                "stream": "s", "client_seq": 0, "source": "inbox", "trust": "trusted",
+                                "value": {"fresh": i}})
+            # Bounded passes with limit=5: each pass handles at most 5 items, fresh runs are never touched
+            calls, iter_calls = [], []
+            orig_expire, orig_iter = st.content_expire_run, st.iter_run
+
+            def track_expire(*a, **kw):
+                out = orig_expire(*a, **kw)
+                calls.append((a[2], out[0], len(out[1]) if out[0] == "pruned" else out[1]))
+                return out
+
+            def track_iter(*a, **kw):
+                iter_calls.append(a)
+                return orig_iter(*a, **kw)
+
+            with mock.patch.object(st, "content_expire_run", track_expire), \
+                    mock.patch.object(st, "iter_run", track_iter):
+                passes = 0
+                while True:
+                    before_calls = len(calls)
+                    more = self.s.expire_content(now=clock[0], limit=5)
+                    passes += 1
+                    work = sum(max(1, n) for _, _, n in calls[before_calls:])
+                    self.assertLessEqual(work, 5)
+                    if not more:
+                        break
+                    self.assertLess(passes, 20)
+                self.assertGreater(passes, 3)
+                # Another sweep right away touches 0 runs and does 0 iter_run calls
+                iter_before, exp_before = len(iter_calls), len(calls)
+                self.assertFalse(self.s.expire_content(now=clock[0], limit=5))
+                self.assertEqual((len(iter_calls) - iter_before, len(calls) - exp_before), (0, 0))
+            # All 12 old blobs of the long run and all 12 expired short runs are erased; today's content survives
+            self.assertEqual([i["state"] for i in self.get(*old_seqs)], ["erased"] * len(old_seqs))
+            for rid in short_runs:
+                self.assertEqual(
+                    self.s.call(READER, "content_get", {"run_id": rid, "seqs": [1], "purpose": "check"})["items"],
+                    [{"seq": 1, "state": "erased"}])
+            self.assertEqual(self.get(new_d, new_c)[1]["content"], {"result": {"out": "kept"}})
+            self.assertEqual(len(st.content_runs()), 21)   # 20 fresh runs + 1 long run
+            self.assertEqual(st.content_erased_through(log_id, long_run["tenant"], long_run["run_id"]), old_seqs[-1])
+
+    def test_tick_loop_resumes_bounded_sweep_on_next_tick(self):
+        self.s.close()
+        done = threading.Event()
+        answers = iter([True, False])
+        calls = []
+
+        def fake_expire(s, now=None):
+            calls.append(1)
+            more = next(answers, False)
+            if not more:
+                done.set()
+            return more
+
+        with mock.patch.object(svc, "TICK_S", 0.01), \
+                mock.patch.object(svc.SignerService, "expire_content", fake_expire):
+            self.open()
+            self.assertTrue(done.wait(5))
+        self.assertEqual(len(calls), 2)
 
     def test_content_over_max_record_bytes_is_not_kept(self):
         self.s.close()

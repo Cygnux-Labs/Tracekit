@@ -2,6 +2,7 @@
 unittest.TestCase and supplies open() (a store over the same location every call), tear() (cut the last record's
 line short, as a crash mid-write does) and damage(seq) (change a stored record's event in place)."""
 import time
+from unittest import mock
 
 from tracekit.format import checkpoint, registry
 from tracekit.format.records import make_record
@@ -67,6 +68,38 @@ class StorageContract:
         self.assertEqual([s.content_key(log, "acme", r) for r in ("run-1", "run-2")], [b"", b""])
         self.assertEqual([s.content_get(log, "acme", "run-1", n) for n in (3, 4)], [None, None])
         self.assertEqual(s.content_runs(), [])
+
+    def test_content_per_record_retention(self):
+        s, log = self.store(), "cd" * 16
+        t0 = 1_700_000_000.0
+        with mock.patch("time.time", return_value=t0):
+            s.content_key_put(log, "acme", "long-run", b"w1")
+            s.content_put(log, "acme", "long-run", 1, b"old-1")
+            s.content_put(log, "acme", "long-run", 2, b"old-2")
+        with mock.patch("time.time", return_value=t0 + 100.0):
+            s.content_put(log, "acme", "long-run", 3, b"old-3")
+        with mock.patch("time.time", return_value=t0 + 500.0):
+            s.content_put(log, "acme", "long-run", 4, b"new-4")
+            s.content_key_put(log, "acme", "fresh-run", b"w2")
+            s.content_put(log, "acme", "fresh-run", 1, b"fresh-1")
+        # before filter returns only runs whose oldest retained record is strictly before cutoff
+        self.assertEqual([r[:3] for r in s.content_runs(before=t0 + 200.0)], [(log, "acme", "long-run")])
+        # bounded partial prune: limit=2 deletes seqs 1..2 and leaves seq 3 still expired (more=True)
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 200.0, limit=2),
+                         ("pruned", [1, 2], True))
+        self.assertEqual(s.content_erased_through(log, "acme", "long-run"), 2)
+        self.assertEqual([s.content_get(log, "acme", "long-run", n) for n in (1, 2, 3, 4)],
+                         [None, None, b"old-3", b"new-4"])
+        # second call prunes seq 3, keeps seq 4, and advances stored watermark to t0 + 500.0
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 200.0, limit=2),
+                         ("pruned", [3], False))
+        s = self.reopen(s)
+        self.assertEqual(s.content_erased_through(log, "acme", "long-run"), 3)
+        self.assertEqual(s.content_get(log, "acme", "long-run", 4), b"new-4")
+        self.assertEqual(s.content_runs(before=t0 + 200.0), [])
+        # once even seq 4 is older than cutoff, content_expire_run asks caller to erase the run whole
+        self.assertEqual(s.content_expire_run(log, "acme", "long-run", t0 + 600.0, limit=10),
+                         ("erase_all", 1, False))
 
     def test_empty(self):
         s = self.store()

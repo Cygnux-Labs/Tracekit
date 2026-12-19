@@ -627,13 +627,15 @@ class TestBudgetsAndRecords(SignedReplay):
 
     def test_a_replay_runs_content_expires_with_its_runs(self):
         inv = self.investigation()
+        after = time.time()
         r = signed.counterfactual_signed(inv, "result:fetch", TARGET, decision=self.exchange_seqs()[1], n=1,
                                          record=False)
         stored = {rid: t for _, _, rid, t in self.s.log.storage.content_runs()}
         later = min(stored[x["run_id"]] for x in r["replay_runs"])
         self.assertLess(stored[self.run], later)
-        # the run is past retention, its replay runs not yet: they go with it
-        self.s.expire_content(now=(stored[self.run] + later) / 2 + self.s.content["retention_days"] * 86400)
+        self.assertLess(after, later)
+        # every record of the run is past retention, its replay runs not yet: they go with it
+        self.s.expire_content(now=(after + later) / 2 + self.s.content["retention_days"] * 86400)
         self.assertTrue(self.erased(self.run))
         self.assertTrue(all(self.erased(x["run_id"]) for x in r["replay_runs"]))
 

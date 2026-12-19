@@ -217,23 +217,37 @@ class Storage:
         raise NotImplementedError
 
     def content_key_put(self, log_id, tenant, run_id, wrapped):
-        """Store the run's wrapped content key, with the time it was stored (for retention)."""
+        """Store the run's wrapped content key, with the time it was stored (the initial retention watermark)."""
         raise NotImplementedError
 
     def content_put(self, log_id, tenant, run_id, seq, blob):
-        """Store the encrypted content of the run's record `seq`; b"": it was too large to keep."""
+        """Store the encrypted content of the run's record `seq` with the time it was written (b"": too large)."""
         raise NotImplementedError
 
     def content_get(self, log_id, tenant, run_id, seq):
         """The stored blob of the run's record `seq` (b"": too large), or None."""
         raise NotImplementedError
 
+    def content_erased_through(self, log_id, tenant, run_id):
+        """Highest run_seq pruned by per-record retention while the run's key still exists, or None."""
+        return None
+
+    def content_expire_run(self, log_id, tenant, run_id, cutoff, limit=None):
+        """Delete retained blobs of `(log_id, tenant, run_id)` stored before `cutoff`, at most `limit` per call.
+        Returns `(action, detail, more)`:
+        - `("erase_all", count, False)` when nothing newer than `cutoff` remains and every expired blob fits in `limit`
+          (the caller erases the run whole, including its key and replay runs);
+        - `("pruned", seqs, more)` after deleting `seqs` (sorted) and advancing `stored` and `erased_through`;
+        - `("kept", [], False)` when every retained blob is at or after `cutoff` (advancing `stored` if needed)."""
+        raise NotImplementedError
+
     def content_erase(self, log_id, tenant, run_id):
         """Delete the run's blobs and replace its key with b"" (erased: content_key says so from then on)."""
         raise NotImplementedError
 
-    def content_runs(self):
-        """[(log_id, tenant, run_id, stored at)] of every run whose content key is stored and not erased."""
+    def content_runs(self, before=None):
+        """[(log_id, tenant, run_id, oldest stored at)] of every run whose content key is stored and not erased;
+        when `before` is set, only runs whose oldest retained timestamp is strictly less than `before`, oldest first."""
         raise NotImplementedError
 
     def unsynced_s(self):

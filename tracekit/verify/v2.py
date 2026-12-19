@@ -26,7 +26,8 @@ signed with an allowed algorithm by a key that the log declared in a signer.epoc
 first and last records and every key record included in the checkpointed tree. A run without run.final verifies only
 to its head. The bundle's manifest is an index, never trusted.
 A record signed by a key after that key's key.retire fails `signatures`, naming the retired key (keys are valid by
-position only). A record after a run's run.final breaks the run chain.
+position only). A record after a run's run.final breaks the run chain, and so does a run.registered anywhere but at
+run_seq 0, or a run_seq 0 other than run.registered, of any run but a tenant's tracekit/signer (which holds none).
 A run in parts (format 1.4, runs/<id>.part-0001.jsonl, ...: bundle_v2.run_files) is checked as the one file its parts
 read in order make. A `run parts` line says what is wrong with them: a part missing from part-0001 to the last, a name
 outside that numbering, a part with no records, a part whose first record does not follow the last of the part before
@@ -133,10 +134,11 @@ Run-set (a bundle with registry/run-set.json): the tenant's registry notes, sign
 origin `<origin>/registry/<id of the bundle's tenant salt>`, cosigned by the required number of pinned witnesses (their
 cosignatures cap the assurance level by the same rule as the checkpoint's), and consistent with each other; every
 leaf of the range present and in the registry tree; each pointing to a record of the checkpointed tree with that hash,
-seq, type and H(tenant_salt ‖ run_id); one run.final per run; every run final in the range in the bundle from its
-run.registered (when in the range) to that run.final; every bundled run but the selected one the target of a leaf in
-the range, and every bundled run of the tenant the range's run leaves name (the run-set line names it); a range ending
-above size 0. Anything else is `run-set: INCOMPLETE` (FAILED). Tenant-level gaps in the range (signer capture.gap
+seq, type and H(tenant_salt ‖ run_id); one run.registered and one run.final per run, bundled or not, a bundled run's
+run.registered in the range its first record; every run final in the range in the bundle from its run.registered
+(when in the range) to that run.final; every bundled run but the selected one the target of a leaf in the range,
+and every bundled run of the tenant the range's run leaves name (the run-set line names it); a range ending above
+size 0. Anything else is `run-set: INCOMPLETE` (FAILED). Tenant-level gaps in the range (signer capture.gap
 and trace.tamper leaves: witness failures, clock skew, rollbacks) are counted by kind on the run-set line and warned. Every key.retire leaf in the range must be among the key
 records, so a withheld retirement fails `keys`; without a range from size 0 that reaches every bundled record, that is
 unproven: an assurance note, and a `keys` warning only when the bundle's own key records show a rotation (a bundle
@@ -1334,6 +1336,11 @@ def _verify(rep, manifest, files, trust, v1_ledger, v1_key, monitor_reports, rev
                                or records[i - 1]["event"].get("type") == "run.final"))):
                 chain.append(f"run {str(head.get('run_id'))[:200]!r} run_seq {i} (seq {e.get('seq')!r}) does not "
                              "continue the run")
+            first = i == 0 and head.get("run_id") != SIGNER_RUN[1]   # §3: a run's one run.registered is its first
+            if (e.get("type") == "run.registered") != first:            # record; a run tracekit/signer holds none
+                chain.append(f"run {str(head.get('run_id'))[:200]!r} run_seq {i} (seq {e.get('seq')!r}) is " + (
+                    "not its run.registered" if first else "a run.registered after its first record" if i else
+                    "a run.registered in a signer run"))
             check_record(r, keys_at(e["seq"]), problems)
         if not (included(records[0]) and included(records[-1])):
             outside.append(f"run {str(head.get('run_id'))[:200]!r}" + (
@@ -2411,7 +2418,9 @@ def _run_set(rep, files, trust, witnesses, origin, size, runs, included, check_r
         pointed.append(r)
         if typ in ("run.registered", "run.final"):
             targets.add(run_name(e["tenant"], e["run_id"]))
-        if typ == "run.registered":
+        if typ == "run.registered":   # one per run: a second is a second run under its name, which counting by name hides
+            if e["run_id"] in registered:
+                problems.append(f"a second run.registered for run {e['run_id'][:200]!r} (seq {seq})")
             tenant, registered[e["run_id"]] = e["tenant"], r
         elif typ == "run.final":
             tenant = e["tenant"]
@@ -2429,6 +2438,10 @@ def _run_set(rep, files, trust, witnesses, origin, size, runs, included, check_r
         if (not recs or recs[-1]["hash"] != final["hash"]
                 or run_id in registered and recs[0]["hash"] != registered[run_id]["hash"]):
             problems.append(f"run {run_id[:200]!r} is final in the range but its records are not in the bundle")
+    for run_id, reg in registered.items():   # an open run in the bundle starts with its run.registered in the range
+        recs = runs.get(run_name(tenant, run_id))
+        if run_id not in finals and recs and recs[0]["hash"] != reg["hash"]:
+            problems.append(f"run {run_id[:200]!r} is registered in the range by a record that is not its first")
     if any(rs[0]["event"].get("tenant") != tenant for rs in runs.values()):
         problems.append("a run in the bundle is not of the run-set's tenant")
     if len(set(runs) - targets) > 1:
@@ -2445,6 +2458,9 @@ def _run_set(rep, files, trust, witnesses, origin, size, runs, included, check_r
                                        f"final, {len(set(registered) - set(finals))} open"
                                        + (f"; tenant-level gaps: {counted}" if gaps else "") + ")" if not problems else
               f"INCOMPLETE, {span}", problems)
+    if lo > 0:   # a run registered before the range has its run.registered leaf there, which no line here checks
+        rep.check("run-set", False, "registrations before the range aren't checked",
+                  ["check a run-set from 0 or run `tracekit monitor`"], warn=True)
     if gaps:
         rep.check("tenant-level gaps", False, f"{sum(gaps.values())} in the range: {counted}", warn=True)
         # as _verify counts run records' (and adds them to these): what the signer missed, what ran against it, and the

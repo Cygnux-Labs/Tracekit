@@ -12,8 +12,10 @@ picks the database, and its search_path the schema (`options=-csearch_path=trace
     tracekit_snapshots      size, mac, body: the indexes at a record tree size and the signer's state; the newest two
                             are kept
     tracekit_meta           key, value: what readers need without the signer's data dir ("log_vkey", the log key's vkey)
-    tracekit_content_keys   log_id, tenant, run_id, wrapped, stored: the content vault's wrapped run keys ('' erased)
-    tracekit_content        log_id, tenant, run_id, seq, blob: its encrypted blobs (signer only: not in READ_GRANTS)
+    tracekit_content_keys   log_id, tenant, run_id, wrapped, stored, erased_through: the content vault's wrapped run
+                            keys ('' erased), oldest retained timestamp, and highest partially pruned seq
+    tracekit_content        log_id, tenant, run_id, seq, blob, stored: its encrypted blobs and write time (signer only:
+                            not in READ_GRANTS)
 
 migrate() creates them (idempotent); run it as a migration role, `tracekit signer migrate --config signer.yaml`. A
 version 1 store (no content vault tables) still opens for readers and for a signer with the vault off; with it on the
@@ -305,6 +307,12 @@ class PostgresStorage(_Reads, Storage):
                 if idx != tree.size:
                     raise StorageCorrupt(f"registry leaf {idx} of a tenant where {tree.size} was expected; run fsck")
                 tree.append(leaf_hash(leaf))
+        cols = {(t.decode() if isinstance(t, bytes) else t, c.decode() if isinstance(c, bytes) else c)
+                for t, c in self.conn.execute(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name IN ('tracekit_content', 'tracekit_content_keys')")}
+        self._vault_per_record = {("tracekit_content", "stored"), ("tracekit_content_keys", "erased_through")} <= cols
 
     def _restore(self, snap):
         self.tree, self.prev = Tree(self.tile_store(RECORDS), snap["size"], _unedge(snap["edge"])), snap["hash"]
@@ -435,14 +443,28 @@ class PostgresStorage(_Reads, Storage):
 
     def content_key_put(self, log_id, tenant, run_id, wrapped):
         with self._write(True) as conn:
-            conn.execute("INSERT INTO tracekit_content_keys VALUES (%s, %s, %s, %s, %s) ON CONFLICT (log_id, tenant, "
-                         "run_id) DO UPDATE SET wrapped = excluded.wrapped, stored = excluded.stored",
-                         (log_id, tenant, run_id, wrapped, time.time()))
+            if self._vault_per_record:
+                conn.execute("INSERT INTO tracekit_content_keys (log_id, tenant, run_id, wrapped, stored, erased_through) "
+                             "VALUES (%s, %s, %s, %s, %s, NULL) ON CONFLICT (log_id, tenant, run_id) DO UPDATE SET "
+                             "wrapped = excluded.wrapped, stored = excluded.stored, erased_through = NULL",
+                             (log_id, tenant, run_id, wrapped, time.time()))
+            else:
+                conn.execute("INSERT INTO tracekit_content_keys (log_id, tenant, run_id, wrapped, stored) "
+                             "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (log_id, tenant, run_id) DO UPDATE SET "
+                             "wrapped = excluded.wrapped, stored = excluded.stored",
+                             (log_id, tenant, run_id, wrapped, time.time()))
 
     def content_put(self, log_id, tenant, run_id, seq, blob):
         with self._write(True) as conn:
-            conn.execute("INSERT INTO tracekit_content VALUES (%s, %s, %s, %s, %s) ON CONFLICT (log_id, tenant, run_id, "
-                         "seq) DO UPDATE SET blob = excluded.blob", (log_id, tenant, run_id, seq, blob))
+            if self._vault_per_record:
+                conn.execute("INSERT INTO tracekit_content (log_id, tenant, run_id, seq, blob, stored) "
+                             "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (log_id, tenant, run_id, seq) DO UPDATE SET "
+                             "blob = excluded.blob, stored = excluded.stored",
+                             (log_id, tenant, run_id, seq, blob, time.time()))
+            else:
+                conn.execute("INSERT INTO tracekit_content (log_id, tenant, run_id, seq, blob) "
+                             "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (log_id, tenant, run_id, seq) DO UPDATE SET "
+                             "blob = excluded.blob", (log_id, tenant, run_id, seq, blob))
 
     def content_get(self, log_id, tenant, run_id, seq):
         with self._db() as conn:
@@ -450,17 +472,95 @@ class PostgresStorage(_Reads, Storage):
                                "seq = %s", (log_id, tenant, run_id, seq)).fetchone()
         return row and bytes(row[0])
 
+    def content_erased_through(self, log_id, tenant, run_id):
+        if not self._vault_per_record:
+            return None
+        with self._db() as conn:
+            row = conn.execute("SELECT erased_through FROM tracekit_content_keys WHERE log_id = %s AND tenant = %s AND "
+                               "run_id = %s", (log_id, tenant, run_id)).fetchone()
+        return row and row[0]
+
+    def content_expire_run(self, log_id, tenant, run_id, cutoff, limit=None):
+        with self._write(True) as conn:
+            if not self._vault_per_record:
+                row = conn.execute("SELECT wrapped, stored FROM tracekit_content_keys WHERE log_id = %s AND tenant = %s "
+                                   "AND run_id = %s", (log_id, tenant, run_id)).fetchone()
+                if not row or not bytes(row[0]) or float(row[1]) >= cutoff:
+                    return ("kept", [], False)
+                return ("erase_all", 1, False)
+            row = conn.execute("SELECT wrapped, stored, erased_through FROM tracekit_content_keys WHERE log_id = %s "
+                               "AND tenant = %s AND run_id = %s", (log_id, tenant, run_id)).fetchone()
+            if not row or not bytes(row[0]):
+                return ("kept", [], False)
+            fallback, prev_through = float(row[1]), row[2]
+            kept_row = conn.execute(
+                "SELECT min(stored) FROM tracekit_content "
+                "WHERE log_id = %s AND tenant = %s AND run_id = %s AND stored >= %s",
+                (log_id, tenant, run_id, cutoff)).fetchone()
+            oldest_kept = kept_row[0] if kept_row else None
+            if fallback >= cutoff:
+                has_legacy = conn.execute(
+                    "SELECT 1 FROM tracekit_content "
+                    "WHERE log_id = %s AND tenant = %s AND run_id = %s AND stored IS NULL LIMIT 1",
+                    (log_id, tenant, run_id)).fetchone()
+                if has_legacy:
+                    oldest_kept = fallback if oldest_kept is None else min(oldest_kept, fallback)
+            lim_sql = "" if limit is None else " LIMIT %s"
+            lim_arg = () if limit is None else (limit + 1,)
+            expired = [(s, float(ts)) for s, ts in conn.execute(
+                "SELECT seq, stored FROM tracekit_content "
+                "WHERE log_id = %s AND tenant = %s AND run_id = %s AND stored < %s "
+                "ORDER BY stored, seq" + lim_sql,
+                (log_id, tenant, run_id, cutoff) + lim_arg).fetchall()]
+            if fallback < cutoff:
+                legacy = [(s, fallback) for (s,) in conn.execute(
+                    "SELECT seq FROM tracekit_content "
+                    "WHERE log_id = %s AND tenant = %s AND run_id = %s AND stored IS NULL "
+                    "ORDER BY seq" + lim_sql,
+                    (log_id, tenant, run_id) + lim_arg).fetchall()]
+                if legacy:
+                    expired = sorted(expired + legacy, key=lambda x: (x[1], x[0]))
+                    if limit is not None:
+                        expired = expired[:limit + 1]
+            if not expired:
+                if oldest_kept is None:
+                    return ("erase_all", 0, False) if fallback < cutoff else ("kept", [], False)
+                if oldest_kept > fallback:
+                    conn.execute("UPDATE tracekit_content_keys SET stored = %s "
+                                 "WHERE log_id = %s AND tenant = %s AND run_id = %s",
+                                 (oldest_kept, log_id, tenant, run_id))
+                return ("kept", [], False)
+            more = limit is not None and len(expired) > limit
+            batch = expired[:limit] if more else expired
+            if oldest_kept is None and not more:
+                return ("erase_all", len(batch), False)
+            seqs = sorted(s for s, _ in batch)
+            conn.execute("DELETE FROM tracekit_content WHERE log_id = %s AND tenant = %s AND run_id = %s "
+                         "AND seq = ANY(%s)", (log_id, tenant, run_id, seqs))
+            next_stored = expired[limit][1] if more else oldest_kept
+            new_through = max(seqs[-1], -1 if prev_through is None else prev_through)
+            conn.execute("UPDATE tracekit_content_keys SET stored = %s, erased_through = %s "
+                         "WHERE log_id = %s AND tenant = %s AND run_id = %s",
+                         (next_stored, new_through, log_id, tenant, run_id))
+            return ("pruned", seqs, more)
+
     def content_erase(self, log_id, tenant, run_id):
         with self._write(True) as conn:
-            conn.execute("INSERT INTO tracekit_content_keys VALUES (%s, %s, %s, '', %s) ON CONFLICT (log_id, tenant, "
-                         "run_id) DO UPDATE SET wrapped = ''", (log_id, tenant, run_id, time.time()))
+            conn.execute("INSERT INTO tracekit_content_keys (log_id, tenant, run_id, wrapped, stored) "
+                         "VALUES (%s, %s, %s, '', %s) ON CONFLICT (log_id, tenant, run_id) DO UPDATE SET wrapped = ''",
+                         (log_id, tenant, run_id, time.time()))
             conn.execute("DELETE FROM tracekit_content WHERE log_id = %s AND tenant = %s AND run_id = %s",
                          (log_id, tenant, run_id))
 
-    def content_runs(self):
+    def content_runs(self, before=None):
         with self._db() as conn:
-            return [tuple(r) for r in conn.execute("SELECT log_id, tenant, run_id, stored FROM tracekit_content_keys "
-                                                   "WHERE wrapped <> '' ORDER BY stored")]
+            if before is None:
+                rows = conn.execute("SELECT log_id, tenant, run_id, stored FROM tracekit_content_keys "
+                                    "WHERE wrapped <> '' ORDER BY stored")
+            else:
+                rows = conn.execute("SELECT log_id, tenant, run_id, stored FROM tracekit_content_keys "
+                                    "WHERE wrapped <> '' AND stored < %s ORDER BY stored", (before,))
+            return [tuple(r) for r in rows]
 
     def fsck(self):
         return fsck(self.dsn, self.snapshot_key)

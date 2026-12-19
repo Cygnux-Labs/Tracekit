@@ -711,7 +711,7 @@ test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording
     const NO_ERR = Symbol("no-err");
     const total = 40;
     const limit = 100;
-    const chainErrs = Array.from({ length: 32 }, (_, k) => (k === 3 ? "chain-err-3" : null));
+    const chainErrs = Array.from({ length: 32 }, (_, k) => (k === 3 ? ["chain-err-3", "chain-err-3b"] : []));
     const probs = Array.from({ length: 32 }, (_, k) => Array.from({ length: 5 }, (_, j) => `p-${k}-${j}`));
     const errs = Array.from({ length: 32 }, () => NO_ERR);
     // Error placed AFTER the cutoff index (record 20) must not throw once cutoff stops the loop.
@@ -722,8 +722,9 @@ test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording
     const bChain = ["prior-c1", "prior-c2", "prior-c3"];
     const marks = bProblems.length + bChain.length;
     const bRes = commitRunBatch(0, total, () => "'r1'", marks, limit, chainErrs, probs, errs, NO_ERR, NO_ERR, bProblems, bChain);
-    // Records 0..19 add 20*5 = 100 problems + 1 chainErr (at k=3) = 101 >= 100, so cutoff fires right before run_seq 20.
+    // Records 0..19 add 20*5 = 100 problems + 2 chain messages (at k=3) = 102 >= 100, so cutoff fires right before run_seq 20.
     assert.deepEqual(bRes, { stopped: true, unchecked: 20 });
+    assert.deepEqual(bChain.slice(3, -1), ["chain-err-3", "chain-err-3b"]);   // a record's chain messages, in order
     assert.equal(bProblems.length - 4, 100);
     assert.equal(bChain.at(-1), "run 'r1': 20 record(s) from run_seq 20 on not checked, after 100 problems in the run");
 
@@ -744,7 +745,7 @@ test("KeyCache safe-integer & interval edges, Python-aligned retired-key wording
     const eProblems = [], eChain = [];
     const eErrs = [NO_ERR, new Error("rec-1-err"), NO_ERR];
     assert.throws(
-      () => commitRunBatch(0, 3, () => "'r2'", 0, limit, [null, null, null], [["p0"], [], ["p2"]], eErrs, NO_ERR, NO_ERR, eProblems, eChain),
+      () => commitRunBatch(0, 3, () => "'r2'", 0, limit, [[], [], []], [["p0"], [], ["p2"]], eErrs, NO_ERR, NO_ERR, eProblems, eChain),
       /rec-1-err/,
     );
     assert.deepEqual(eProblems, ["p0"]);

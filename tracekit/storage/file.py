@@ -14,8 +14,10 @@
     snapshots/<size>.json  the indexes at a record tree size, the logs' line offsets, and the signer's state; the
                          newest two are kept
     tiles/<tree>/<level>/<index>.<width>
-    content/<log>/<run>/<seq>  the content vault's encrypted blobs (<run>: 32 hex of sha256 "<tenant>/<run_id>"), and
-    content/<log>/<run>/key    {"tenant", "run_id", "wrapped": base64, "stored"}: the run's wrapped key ("" erased)
+    content/<log>/<run>/<seq>  the content vault's encrypted blobs (<run>: 32 hex of sha256 "<tenant>/<run_id>"),
+    content/<log>/<run>/index  "<seq> <stored>" lines of when each blob was written (for per-record retention), and
+    content/<log>/<run>/key    {"tenant", "run_id", "wrapped": base64, "stored", "erased_through"?}: the run's wrapped
+                               key ("" erased) and oldest still-retained timestamp
 
 Files are 0640 and directories 0750; creating or renaming a file syncs it and its directory. The lock file holds the
 writer's pid. On open the indexes and trees come from the newest snapshot whose last record is still in the log with
@@ -439,6 +441,7 @@ class FileStorage(_Records, Storage):
             raise
         self.torn = []
         self.runs = {}  # (tenant, run_id) -> {"seqs": [...], "run_seq", "head"}
+        self._vault_runs = None  # lazy {(log_id, tenant, run_id): oldest stored at} of non-erased runs
         # tenant -> ([line numbers], Tree); registry tree -> [(size, line number)]; registry tree -> its latest (size, note)
         self.registry, self.notes, self.latest_notes = {}, {}, {}
         # lean: run and registry indexes live in memory, O(records); keep them on disk past tens of millions of records
@@ -679,18 +682,108 @@ class FileStorage(_Records, Storage):
         return None if data is None else base64.b64decode(json.loads(data)["wrapped"])
 
     def content_key_put(self, log_id, tenant, run_id, wrapped):
+        now = time.time()
         path = self._vault(log_id, tenant, run_id, "key")
         with self._disk():
             _mkdir(os.path.dirname(path))
-            _write_new(path, json.dumps({"tenant": tenant, "run_id": run_id, "stored": time.time(),
+            _write_new(path, json.dumps({"tenant": tenant, "run_id": run_id, "stored": now,
                                          "wrapped": base64.b64encode(wrapped).decode("ascii")}).encode("utf-8"))
+        if self._vault_runs is not None:
+            if wrapped:
+                self._vault_runs[(log_id, tenant, run_id)] = now
+            else:
+                self._vault_runs.pop((log_id, tenant, run_id), None)
+
+    def _vault_index_append(self, path, seq, now):
+        line = f"{seq} {float(now)!r}\n".encode("ascii")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _BINARY, 0o640)
+        try:
+            created = os.fstat(fd).st_size == 0
+            _write_all(fd, line)
+            _sync(fd, self.full)
+        finally:
+            os.close(fd)
+        if created:
+            os.chmod(path, 0o640)
+            _sync_dir(os.path.dirname(path))
 
     def content_put(self, log_id, tenant, run_id, seq, blob):
+        seq, now = int(seq), time.time()
+        d = self._vault(log_id, tenant, run_id)
         with self._disk():
-            _write_new(self._vault(log_id, tenant, run_id, str(int(seq))), blob)
+            # Append the index line before writing the blob: a crash between the two leaves a harmless index line
+            # with no blob (content_expire_run lists blobs from disk and drops the line on the next prune), whereas
+            # writing the blob first would leave an unindexed blob dated by the run's oldest `stored` timestamp.
+            self._vault_index_append(os.path.join(d, "index"), seq, now)
+            _write_new(os.path.join(d, str(seq)), blob)
+        if self._vault_runs is not None:
+            k = (log_id, tenant, run_id)
+            if k in self._vault_runs and now < self._vault_runs[k]:
+                self._vault_runs[k] = now
 
     def content_get(self, log_id, tenant, run_id, seq):
         return _read_if(self._vault(log_id, tenant, run_id, str(int(seq))))
+
+    def content_erased_through(self, log_id, tenant, run_id):
+        data = _read_if(self._vault(log_id, tenant, run_id, "key"))
+        return None if data is None else json.loads(data).get("erased_through")
+
+    def content_expire_run(self, log_id, tenant, run_id, cutoff, limit=None):
+        # lean: `limit` caps how many blobs one sweep unlinks, not what it reads: each prune lists the run's directory
+        # and reads and rewrites its whole `index` on the writer (~50 ms at 20k kept records, ~200 ms at 100k, once an
+        # hour for a long run), and a finished run with 100k expired blobs drains over 100 passes (~17 s of writer time
+        # in all) while remaining blobs stay readable until the last pass; move to segmented or SQLite-backed indexes
+        # (or tombstone the key immediately once no blob is newer than cutoff) if single runs keep tens of thousands
+        # of blobs.
+        key_path = self._vault(log_id, tenant, run_id, "key")
+        raw = _read_if(key_path)
+        if raw is None:
+            return ("kept", [], False)
+        meta = json.loads(raw)
+        if not meta.get("wrapped"):
+            return ("kept", [], False)
+        d, fallback = os.path.dirname(key_path), float(meta["stored"])
+        with self._disk():
+            present = {int(n) for n in os.listdir(d) if n.isdigit()}
+            idx_path = os.path.join(d, "index")
+            times = {}
+            for line in (_read_if(idx_path) or b"").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0].isdigit():
+                    with contextlib.suppress(ValueError):
+                        times[int(parts[0])] = float(parts[1])
+            records = sorted((times.get(s, fallback), s) for s in present)
+            if not records:
+                return ("erase_all", 0, False) if fallback < cutoff else ("kept", [], False)
+            cut = bisect.bisect_left(records, (cutoff, -1))
+            expired, kept = records[:cut], records[cut:]
+            if not expired:
+                oldest = kept[0][0]
+                if oldest > fallback:
+                    meta = {**meta, "stored": oldest}
+                    _write_new(key_path, json.dumps(meta).encode("utf-8"))
+                    if self._vault_runs is not None:
+                        self._vault_runs[(log_id, tenant, run_id)] = oldest
+                return ("kept", [], False)
+            if not kept and (limit is None or len(expired) <= limit):
+                return ("erase_all", len(expired), False)
+            batch = expired if limit is None else expired[:limit]
+            rest = expired[len(batch):]
+            remaining = rest + kept
+            pruned = sorted(s for _, s in batch)
+            for seq in pruned:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(d, str(seq)))
+            _sync_dir(d)
+            idx_bytes = "".join(f"{s} {ts!r}\n" for ts, s in sorted(remaining, key=lambda x: x[1])).encode("ascii")
+            _write_new(idx_path, idx_bytes)
+            prev_through = meta.get("erased_through")
+            meta = {**meta, "stored": remaining[0][0],
+                    "erased_through": max(pruned[-1], -1 if prev_through is None else prev_through)}
+            _write_new(key_path, json.dumps(meta).encode("utf-8"))
+        if self._vault_runs is not None:
+            self._vault_runs[(log_id, tenant, run_id)] = meta["stored"]
+        return ("pruned", pruned, bool(rest))
 
     def content_erase(self, log_id, tenant, run_id):
         self.content_key_put(log_id, tenant, run_id, b"")   # first: a crash mid-way leaves blobs no key opens
@@ -701,8 +794,12 @@ class FileStorage(_Records, Storage):
                     os.unlink(os.path.join(d, n))
             _sync_dir(d)
 
-    def content_runs(self):
-        return content_runs(self.root)
+    def content_runs(self, before=None):
+        if self._vault_runs is None:
+            self._vault_runs = {(l, t, r): s for l, t, r, s in content_runs(self.root)}
+        if before is None:
+            return sorted((*k, s) for k, s in self._vault_runs.items())
+        return sorted(((*k, s) for k, s in self._vault_runs.items() if s < before), key=lambda r: r[3])
 
     def fsck(self):
         return fsck(self.root)

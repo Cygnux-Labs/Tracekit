@@ -1,4 +1,5 @@
 """Hook commands run Python isolated and follow the configured fail mode.  python3 -m pytest tests/test_hook_invocation.py -q"""
+import contextlib
 import io
 import json
 import os
@@ -14,7 +15,7 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from tracekit import __version__, agent_hooks, client, hook, install  # noqa: E402
+from tracekit import __version__, agent_hooks, cli, client, hook, install  # noqa: E402
 from tracekit.integrations import hook_client  # noqa: E402
 from tracekit.locking import lock_file, unlock_file  # noqa: E402
 
@@ -358,6 +359,36 @@ class PluginShim(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("recorded no Python", err)
         self.assertIn("turn the plugin off in /plugin", err)
+
+    def test_init_for_an_agent_records_the_python_the_plugins_hook_runs(self):
+        """#1351: `tracekit init --dev --v2 --agent codex --no-hooks`, the Codex plugin's one setup command, left the data dir
+        and no Python, so the plugin's hook blocked every tool call."""
+        recorded = self.fake_python(os.path.join(self.d, "recorded-python"))
+        env = {"HOME": self.home, "USERPROFILE": self.home, "XDG_DATA_HOME": self.data, "LOCALAPPDATA": self.data,
+               "TRACEKIT_CLIENT_HOME": os.path.join(self.home, ".tracekit-client")}
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "executable", recorded), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["init", "--dev", "--v2", "--agent", "codex", "--no-hooks", "--allow-hook-python"]), 0)
+        code, err = self.hook("PreToolUse", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{recorded} -I -c", self.calls())
+
+    def test_init_for_an_agent_says_when_it_records_no_python_for_the_plugins_hook(self):
+        """A Python outside a uv tool or pipx install, without --allow-hook-python: init still sets the rest up, records
+        nothing and says the plugin's hook has no Python, so a person sees the install is partial."""
+        venv = self.fake_python(os.path.join(self.d, "venv-python"))
+        client = os.path.join(self.home, ".tracekit-client")
+        env = {"HOME": self.home, "USERPROFILE": self.home, "XDG_DATA_HOME": self.data, "LOCALAPPDATA": self.data,
+               "TRACEKIT_CLIENT_HOME": client}
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "executable", venv), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["init", "--dev", "--v2", "--agent", "codex", "--no-hooks"]), 0)
+        self.assertIn("hook Python not recorded", err.getvalue())
+        config = os.path.join(client, "config.json")
+        if os.path.exists(config):
+            with open(config) as f:
+                self.assertNotIn("hook_python", json.load(f))
 
     def test_a_recorded_python_outside_a_tool_install_is_refused_unless_a_person_allowed_it(self):
         """The record is the one Python the hook runs, so a record anywhere an agent can write (a project's .venv) would

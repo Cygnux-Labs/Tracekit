@@ -14,7 +14,7 @@ import posixpath
 import re
 
 from .. import privacy, yamlmini
-from ..policy import PolicyError, _sre_c, _sre_p, check_regex
+from ..policy import PolicyError, _sre_c, check_regex, parsed
 from ..wiki import wiki_url
 
 SECTIONS = ("deny", "ask", "flag")
@@ -166,7 +166,7 @@ CLASSES = {"shell": {"command", "argv", "line", "code", "effects", "package_inde
            "fs": {"path", "op", "content_digest", "ci_workflow", "agent_skill", "git_config"},
            "http": {"method", "url", "host", "internal", "sends_to", "link"}, "sql": {"statement", "code", "verb", "db"},
            "payment": {"amount", "currency", "payee", "new_payee", "payees"},
-           "email": {"to", "domains", "attachments", "recipients"}, "mcp": {"server", "tool", "args", "run"},
+           "email": {"to", "domains", "attachments", "recipients"}, "mcp": {"server", "tool", "args", "run", "branch"},
            "browser": {"action", "url", "scheme", "host", "internal", "sends_to"},
            "a2a": {"sender", "receiver", "route", "skills", "kinds", "hosts", "size", "modality", "projector",
                    "weights"},
@@ -293,7 +293,7 @@ def check_pattern(pattern):
         check_regex(pattern)
     except re.error as e:
         raise PolicyError(f"bad regex: {e}") from e
-    _walk(_sre_p.parse(pattern))
+    _walk(parsed(pattern))
 
 
 @functools.lru_cache(maxsize=4096)
@@ -321,13 +321,14 @@ def _lint_pattern(pattern, labels=False):
 MAX_EXACT = 64   # strings an exact set of the literal walk may hold before it gives up on exactness
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def literals(pattern):
     """The prefilter of a checked pattern: a tuple of lower-case ASCII strings of two or more characters, one of which
     is in the lower-cased text of every match (so a subject holding none of them can't match), or None when the
     pattern has no such set. Case variants fold (`[Mm][Ee]` is "me"); a class of more than eight characters, an
     optional or repeated part and any non-ASCII character end a literal run. A string holding another of the set is
     left out: the shorter one is in every subject the longer one is."""
-    items = _sre_p.parse(pattern)
+    items = parsed(pattern)
     exact, req = _seq(items)
     req = exact if exact is not None else req
     if not req or min(map(len, req)) < 2:
@@ -362,12 +363,13 @@ def _after_prefix(items):
 PREFIX_MAX = 256   # the most strings compile.prefixes gives a pattern (str.startswith reads them in one call)
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def prefixes(pattern):
     """The lower-case strings every match of a checked pattern starts with: a tuple, one of which starts each subject
     it matches (`^(?:curl|wget)( |$)` gives curl and wget), or None when an alternative of its top level isn't anchored
     (`^`) and then exact for a character or more, or they are over PREFIX_MAX. The engine searches a rule only in a
     subject that starts with one (Engine.decide), a look at its first characters."""
-    items = list(_sre_p.parse(pattern))
+    items = list(parsed(pattern))
     alts = items[0][1][1] if len(items) == 1 and items[0][0] == _sre_c.BRANCH else [items]
     out = set()
     for alt in alts:
@@ -405,12 +407,13 @@ def _prefix(items):
     return run, True
 
 
+@functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def requirements(pattern):
     """A finer prefilter of a checked pattern whose top level holds a group of alternatives (`^(psql…|sqlite3…)`): per
     alternative, each set of lower-case strings of two or more characters one of which every match through it holds
     (literals() keeps one set of a sequence, and the union of the alternatives'), so a subject that holds a string of
     each set of no alternative can't match; None for another pattern, or when an alternative has no such set."""
-    items = list(_sre_p.parse(pattern))
+    items = list(parsed(pattern))
     for k, (op, av) in enumerate(items):
         if op == _sre_c.SUBPATTERN and len(av[-1]) == 1 and av[-1][0][0] == _sre_c.BRANCH:
             alts = av[-1][0][1][1]
@@ -529,6 +532,16 @@ def tools(path):
         raise ValueError(f"{path}: {e}") from None
 
 
+def _quote_hint(key, *values, listed=False):
+    """How to fix a yes/no/on/off (or true/false) left unquoted where text belongs: the policy reader takes them as
+    YAML 1.1 booleans, as PyYAML does. "" when no value is a bool."""
+    b = next((v for v in values if isinstance(v, bool)), None)
+    if b is None:
+        return ""
+    words, word = ("yes, on or true", "yes") if b else ("no, off or false", "no")
+    return f" (an unquoted {words} reads as {str(b).lower()}; quote it: {key}: {f'[{word!r}]' if listed else repr(word)})"
+
+
 def build(path, seen=(), _resolve=None):
     """Return (effective_policy, errors). `extends` names a relative file, or a list of them merged in order; the
     result records each parent's policy_hash. `_resolve` is the function used to resolve each `extends:` target
@@ -550,11 +563,13 @@ def build(path, seen=(), _resolve=None):
         errors.append(f"{path}: tools must map tool names to classes")
         pol["tools"] = {}
     if not (isinstance(pol.get("untrusted", []), list) and all(isinstance(u, str) for u in pol.get("untrusted", []))):
-        errors.append(f"{path}: untrusted must list tool classes and tool name globs")
+        errors.append(f"{path}: untrusted must list tool classes and tool name globs"
+                      + _quote_hint("untrusted", *(pol["untrusted"] if isinstance(pol["untrusted"], list) else []), listed=True))
         pol["untrusted"] = []
     for key in ("handoffs", "structured_output"):   # tool names reconciliation reads in its own way
         if not (isinstance(pol.get(key, []), list) and all(isinstance(h, str) for h in pol.get(key, []))):
-            errors.append(f"{path}: {key} must list tool name globs")
+            errors.append(f"{path}: {key} must list tool name globs"
+                          + _quote_hint(key, *(pol[key] if isinstance(pol[key], list) else []), listed=True))
             pol[key] = []
         for h in pol.get(key, []):
             if len(re.sub(r"\[[^]]*\]|[*?]", "", h)) < 3:   # a glob this loose names any tool
@@ -564,8 +579,10 @@ def build(path, seen=(), _resolve=None):
             isinstance(x, dict) and len(set(x) & {"tool", "label"}) == 1 and set(x) <= {"tool", "label", "hosts"}
             and isinstance(x.get("tool", x.get("label")), str) and isinstance(x.get("hosts"), list) and x["hosts"]
             and all(isinstance(h, str) and h for h in x["hosts"]) for x in explains)):
+        hosts = [h for x in explains if isinstance(x, dict) and isinstance(x.get("hosts"), list) for h in x["hosts"]] \
+            if isinstance(explains, list) else []
         errors.append(f"{path}: explains must list {{tool or label, hosts: [host globs]}}: the hosts a tool's own "
-                      f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})")
+                      f"dependencies reach ({wiki_url('docs/egress.md', 'explains')})" + _quote_hint("hosts", *hosts, listed=True))
         pol["explains"] = []
     base = pol.pop("extends", None)
     parents = []
@@ -604,8 +621,34 @@ def build(path, seen=(), _resolve=None):
                 merged[sec] = items
         merged["extends"] = [policy_hash(p) for p in parents] if isinstance(base, list) else policy_hash(parents[0])
         pol = merged
-    return pol, errors + _lint(pol, path)
+    return pol, errors + ([] if not errors and _released(pol, path) else _lint(pol, path))
 
+
+PACKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "packs")
+# Each bundled pack's policy_hash as released: its build with every parent merged in, so a change to the pack or to
+# any pack it extends gives another hash. The lint of a policy depends on nothing else, and the release test
+# (tests/test_policy2.py, Compile) lints each pack in full and fails while a hash here is not its pack's; so a bundled
+# pack that builds to its hash here is one already linted clean, and build skips the lint, most of a signer's start
+# (issue 769). An edited installed pack, a copy elsewhere, a user pack or one extending a bundled pack is linted.
+RELEASED = {
+    "browser.yaml": "sha256:d5a4054654ebff3680c3840fcaea5c6842748137e7dd28444d3f212aff53a934",
+    "coding.yaml": "sha256:ef2efbc15c91240d83aca00b27e5af62225369b155a4fe6d8925383c6f3ca5e4",
+    "dev.yaml": "sha256:d4bd2a3f71d970a2da132b98d3c9fa7c16a6525ad4343699ed72ccf6a620d950",
+    "server-cloud.yaml": "sha256:eec297914f50b4983ee815b86a951bf52f2eeb0f7572b4433a670f73ca31ae0b",
+    "server-comms.yaml": "sha256:a2aec58f79bc3682290943b0ce818df9d2b02948610849a2669e1b2fc89cc9e1",
+    "server-core.yaml": "sha256:23ef0dc69b5b9de28fd739d46985cae33e7814992871b1c44543d9188706f431",
+    "server-data.yaml": "sha256:445e1333f93fb3e5837b670e8778bbf59eccc0e8de1a14d65b87e45f9f58271f",
+    "server-net.yaml": "sha256:721dd1cffea3fbaa24b2b481b028c5c2e1de523aa260b5513c800c96527bdf88",
+    "server.yaml": "sha256:59476039f55deba5d18f5bceb7b4efec29bad471dc4e522ec5678776c6c24889",
+    "strict.yaml": "sha256:e59185d6cfd6baeba83ff1f42009a03f6741878068595db05e9c42ee6de3fe5c",
+}
+
+
+def _released(pol, path):
+    """True for a bundled pack, in the packs folder itself, that builds to its hash in RELEASED."""
+    name = os.path.basename(path)
+    return (name in RELEASED and os.path.dirname(os.path.realpath(path)) == os.path.realpath(PACKS)
+            and policy_hash(pol) == RELEASED[name])
 
 def item_id(x):
     """The id a detection entry is merged and named by: a respond entry's trigger, anything else's id."""
@@ -630,11 +673,12 @@ def _lint(pol, path):
     for sec in SECTIONS:
         for r in pol.get(sec, []):
             if not isinstance(r, dict) or not isinstance(r.get("id"), str) or not isinstance(r.get("pattern"), str):
-                errors.append(f"{path}: {sec} rule needs a string id and pattern: {r!r}")
+                hint = next((h for k in ("id", "pattern") if (h := _quote_hint(k, r.get(k)))), "") if isinstance(r, dict) else ""
+                errors.append(f"{path}: {sec} rule needs a string id and pattern: {r!r}{hint}")
                 continue
             where = f"{path}: {sec} rule {r['id']}"
             errors += [f"{where}: unknown key {k!r}" for k in sorted(set(r) - RULE_KEYS)]
-            errors += [f"{where}: {k} must be a string"
+            errors += [f"{where}: {k} must be a string{_quote_hint(k, r[k])}"
                        for k in sorted(set(r) & RULE_KEYS - {"approval", "unless_cli", "when"}) if not isinstance(r[k], str)]
             if "unless_cli" in r:
                 errors += [f"{where}: unless_cli: {e}" for e in _lint_cli(r)]

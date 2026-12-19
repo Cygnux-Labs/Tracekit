@@ -19,6 +19,7 @@ uses a JSON file you maintain (the viewer's TIPS page prices Anthropic's models 
 Model names match by exact name first, then by the longest matching glob."""
 import fnmatch
 import json
+import math
 
 FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
@@ -153,9 +154,21 @@ class Prices:
     def __init__(self, table):
         if not isinstance(table, dict) or not isinstance(table.get("models"), dict):
             raise ValueError("price table needs a 'models' object")
-        self.per = float(table.get("per", 1_000_000))
+        try:
+            self.per = float(table.get("per", 1_000_000))
+        except (TypeError, ValueError, OverflowError):
+            self.per = math.nan
+        if not 0 < self.per < math.inf:
+            raise ValueError("'per' must be a positive number of tokens")
         self.currency = str(table.get("currency", "USD"))
         self.models = table["models"]
+        for model, rate in self.models.items():   # each priced once now: a bad table fails here, not in a report
+            try:   # NaN or infinity would reach a page's JSON
+                ok = isinstance(rate, dict) and math.isfinite(self.cost(model, dict.fromkeys(FIELDS[:4], 1)))
+            except (TypeError, ValueError, OverflowError):
+                ok = False
+            if not ok:
+                raise ValueError(f"{model}: its prices must be finite numbers")
 
     @classmethod
     def load(cls, path):

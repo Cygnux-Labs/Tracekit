@@ -1084,7 +1084,13 @@ class HarnessNames(unittest.TestCase):
     the installed REPL worker puts in its namespace and `from browser_harness.helpers import *` brings. Both are read
     from their source: importing the helpers loads the workspace's .env and agent_helpers.py."""
 
-    ADDED = {"rotate_proxy": "1.0.9"}   # a name in HARNESS_OWN that the worker binds only from this version on
+    # a name in HARNESS_IMPORTS or HARNESS_OWN that the harness binds only from this browser-use version on (1.0.11
+    # is the first to install browser-harness 0.1.14; there is no 1.0.10)
+    ADDED = {"rotate_proxy": "1.0.9",
+             **dict.fromkeys(("mimetypes", "sys", "OWNER", "PAGE_INFO_ROOT_WAIT_S", "SLOW_CDP_METHODS",
+                              "SLOW_IPC_RESPONSE_TIMEOUT_SECONDS", "UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS",
+                              "captcha_note", "list_browsers", "mark_tab", "name_session", "release_tabs",
+                              "use_browser"), "1.0.11")}
 
     @staticmethod
     def tree(package, *path):
@@ -1112,24 +1118,33 @@ class HarnessNames(unittest.TestCase):
         keep = (lambda n: n in public) if public is not None else (lambda n: not n.startswith("_"))
         imports = {k: v for k, v in imports.items() if keep(k)}
         own = {n for n in own if keep(n)}
+        bound, popped = set(), set()
         for node in ast.walk(self.tree("browser_use", "repl", "worker.py")):   # ns = {...}, ns[k] = ..., ns.update(k=)
             if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) \
                     and getattr(node.value, "id", "") == "ns" and isinstance(node.slice, ast.Constant):
-                own.add(node.slice.value)
+                bound.add(node.slice.value)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "update" \
                     and getattr(node.func.value, "id", "") == "ns":
-                own.update(kw.arg for kw in node.keywords)
+                bound.update(kw.arg for kw in node.keywords)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "pop" \
+                    and getattr(node.func.value, "id", "") == "ns" and node.args \
+                    and isinstance(node.args[0], ast.Constant):
+                popped.add(node.args[0].value)   # ns.pop(k, None): a name the * import brought that no cell finds
             elif isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "ns" \
                     and isinstance(node.value, ast.Dict):
-                own.update(k.value for k in node.value.keys)
+                bound.update(k.value for k in node.value.keys)
+        # a name the worker binds itself is its own, whatever the * import brought under it (1.0.11's report_issue)
+        imports = {k: v for k, v in imports.items() if k not in bound | popped}
+        own = own - popped | bound
         bu = importlib.metadata.version("browser-use")
         installed = f"browser-use {bu}, browser-harness {importlib.metadata.version('browser-harness')}"
         later = {n for n, since in self.ADDED.items() if tuple(map(int, since.split("."))) > tuple(
             int(p) for p in re.findall(r"\d+", bu)[:3])}
-        why = (f"source.py's list was read from browser-use 1.0.3 to 1.0.9 and browser-harness 0.1.13 (ADDED: names "
-               f"the worker gained, by version); installed: {installed}")
-        self.assertEqual(imports, source.HARNESS_IMPORTS, why)
+        why = (f"source.py's list was read from browser-use 1.0.3 to 1.0.12 and browser-harness 0.1.13 to 0.1.16 "
+               f"(ADDED: names the harness gained, by browser-use version); installed: {installed}")
+        self.assertEqual(imports, {k: v for k, v in source.HARNESS_IMPORTS.items() if k not in later}, why)
         self.assertEqual(own - set(dir(builtins)) - set(imports), source.HARNESS_OWN - later, why)
+        self.assertLessEqual(set(self.ADDED), set(source.HARNESS_IMPORTS) | source.HARNESS_OWN)
 
 
 class VersionCheck(VersionCheckCases, unittest.TestCase):

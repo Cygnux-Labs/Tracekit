@@ -180,7 +180,7 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   "run chain": {
     pass: "Each run's records follow one another without a gap from the first: none deleted, swapped or added.",
     fail: "A run's records don't follow one another: one was deleted, swapped, copied from another run, or added "
-      + "after the run ended.",
+      + "after the run ended; or a run doesn't start with its registration, or holds a second one.",
   },
   "inclusion": {
     pass: "Each run's first and last records are in the checkpointed tree: the run wasn't rebuilt.",
@@ -345,8 +345,11 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   },
   "run-set": {
     pass: "Every run of the tenant in the registry range is in the bundle (COMPLETE).",
-    fail: "A run of the tenant in the registry range is missing or cut short, or the bundle holds one that doesn't "
-      + "belong (INCOMPLETE).",
+    fail: "A run of the tenant in the registry range is missing or cut short, a run is registered twice (a second "
+      + "run under its name), a bundled open run isn't the one registered in the range, or the bundle holds one that "
+      + "doesn't belong (INCOMPLETE).",
+    warn: "The range starts after the registry's first leaf: a run registered before it isn't checked here. Check a "
+      + "run-set from 0 or run tracekit monitor. It doesn't mean a run is missing.",
   },
   "tenant-level gaps": { warn: "Signer gaps in the range that concern every tenant, such as witness failures." },
   "log tail": {

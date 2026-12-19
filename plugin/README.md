@@ -22,9 +22,13 @@ claude plugin install tracekit@tracekit
 ```bash
 codex plugin marketplace add Cygnux-Labs/tracekit-plugin
 codex plugin add tracekit@tracekit
+tracekit init --dev --v2 --agent codex --no-hooks   # the signer, its key, and the Python the plugin's hook runs
 ```
 
-Codex runs a plugin's hooks only once you trust them: start `codex`, type `/hooks`, and trust Tracekit's.
+Codex runs a plugin's hooks only once you trust them: start `codex`, type `/hooks`, and trust Tracekit's five hooks once
+(`codex exec` never asks, and runs no hook you haven't trusted). The hook runs only once Tracekit is installed with
+`uv tool install` or `pipx install` (or init is given `--allow-hook-python`): see [When a hook can't
+run](#when-a-hook-cant-run). To remove the plugin and its hooks: `codex plugin remove tracekit@tracekit`.
 
 **GitHub Copilot CLI**
 
@@ -46,7 +50,7 @@ Then tell your agent: **"Set up Tracekit."** The plugin's hooks wait until the `
 the setup skill installs it once you say yes. To do it yourself:
 
 ```bash
-uv tool install tracekit-ai==1.8.1  # or: pipx install tracekit-ai==1.8.1 (a venv works: see When a hook can't run)
+uv tool install tracekit-ai==1.8.2  # or: pipx install tracekit-ai==1.8.2 (a venv works: see When a hook can't run)
 tracekit init --dev --v2            # Codex, Copilot CLI, Cursor: add --agent codex|copilot|cursor --no-hooks
                                     # (on native Windows, without --no-hooks: see Platforms)
 tracekit doctor
@@ -197,13 +201,13 @@ does this when it finds itself on native Windows.
 
 ## What hasn't been run yet
 
-The Claude Code plugin is installed and tested here. For Codex, Copilot CLI and Cursor, the manifests and hook files
-follow each one's documentation and source, and the hook script is tested with each one's payloads, but no one on the
-team has installed the plugin in them yet. If you use one, these are the checks that matter, and a report helps
+The Claude Code and Codex plugins are installed and tested here: in Codex, `codex plugin marketplace add` and `codex
+plugin add` install the plugin, and after `tracekit init --dev --v2 --agent codex --no-hooks` and trusting its hooks in
+`/hooks`, every tool call is recorded and `tracekit last` verifies it. For Copilot CLI and Cursor, the manifests and hook
+files follow each one's documentation and source, and the hook script is tested with each one's payloads, but no one on
+the team has installed the plugin in them yet. If you use one, these are the checks that matter, and a report helps
 ([issues](https://github.com/Cygnux-Labs/Tracekit/issues)):
 
-- **Codex:** `codex plugin marketplace add` and `codex plugin add` work; `/hooks` lists Tracekit's five hooks from
-  `hooks/codex.json`, not `hooks/claude.json`; after you trust them, a held call shows `[tracekit] HELD`.
 - **Copilot CLI:** the marketplace's `"source": "./"` resolves; Copilot reads `.github/plugin/plugin.json` and runs
   only `hooks/copilot.json` (one `preToolUse` hook per call, not two); `COPILOT_PLUGIN_ROOT` is set in the hook's
   shell.

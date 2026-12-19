@@ -114,8 +114,10 @@ hold commitments. What still shows (timing, sizes, counts): [privacy](../privacy
 
 To keep the content itself for investigations, turn on the vault (`content: {retain: true}` in the signer config).
 Content is encrypted with AES-256-GCM under a key per run, bound to its record so a blob can't be moved to another one.
-Every read needs a grant agents never get and writes a signed `content.accessed`. Erasing a run (`content_erase`, or
-the retention period) deletes its key and writes `content.erased`. Bundles never contain vault content.
+Every read needs a grant agents never get and writes a signed `content.accessed`. Retention counts per record from when
+each piece of content was recorded, deleting expired records while keeping the run's key for newer ones and writing
+`content.erased`; erasing a run whole (`content_erase`, or retention once nothing newer than `retention_days` remains)
+deletes its key and writes `content.erased`. Bundles never contain vault content.
 
 ## Keys
 

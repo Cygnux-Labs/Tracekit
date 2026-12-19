@@ -2,6 +2,7 @@
 signer's run.label records and their replay, a person's clear, both verifiers' `run labels` check, and the laptop
 pack's TK-Q001, TK-L001 and executed_against_policy."""
 import contextlib
+import gc
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import types
 import unittest
 from unittest import mock
@@ -33,6 +35,7 @@ BACKENDS = ("re2", "regex") if importlib.util.find_spec("re2") else ("regex",)
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, TESTS)
+from factories import machine_scale   # noqa: E402
 from test_containment import ME, OP, Signer as _Signer   # noqa: E402
 from test_detect import e17_digest   # noqa: E402
 
@@ -782,6 +785,31 @@ class TestRequesters(Case):
         self.assertEqual(sorted(s.s.log.carry), [f"uid:{ME.subject}"])
 
 
+class KeyedOnly(dict):
+    """`log.carry` as a decide may use it: by key (`in`, `[]`, `.get`). While `walks` is a list, iterating it
+    (`__iter__`, `keys`, `values`, `items`) adds where to `walks` and raises. The signer's close prunes it by walking
+    it, so `walks` goes back to None before then."""
+    walks = None
+
+    def _walked(self, fn):
+        if self.walks is None:
+            return fn(self)
+        self.walks.append("".join(traceback.format_stack(limit=8)[:-2]))
+        raise AssertionError("a decide iterated log.carry")
+
+    def __iter__(self):
+        return self._walked(dict.__iter__)
+
+    def keys(self):
+        return self._walked(dict.keys)
+
+    def values(self):
+        return self._walked(dict.values)
+
+    def items(self):
+        return self._walked(dict.items)
+
+
 @pytest.mark.serial
 class TestRequesterScale(Case):
     def test_a_decide_costs_the_same_whatever_other_requesters_carry(self):
@@ -791,12 +819,48 @@ class TestRequesterScale(Case):
             for i in range(n):   # as n owners that each labelled a run in the last hour leave it
                 s.s.log.carry[f"uid:{10_000_000 + i}"] = {"secrets_access": {f"default\0r{i}": [2, now]}}
             run = s.register()
-            t = time.perf_counter()
-            for _ in range(200):
-                s.decide(run, TestRequesters.README)
-            return (time.perf_counter() - t) / 200
+            gc.collect()   # time the decides alone: no collection in the window walks what was set up here
+            gc.freeze()
+            try:
+                t = time.perf_counter()
+                for _ in range(200):
+                    s.decide(run, TestRequesters.README)
+                return (time.perf_counter() - t) / 200
+            finally:
+                gc.unfreeze()
         base, big = per_decide(0), per_decide(100_000)
-        self.assertLess(big, 2 * base + 0.002, (base, big))
+        self.assertLess(big, 2 * base + 0.002 * machine_scale(), (base, big))
+
+    def test_a_decide_reads_log_carry_only_by_key(self):
+        """The timing above without a clock: a decide looks its own requesters up in `log.carry` and never walks it,
+        so a scan of it fails here on any machine. Growth that doesn't walk it (a copy) is left to the timing."""
+        def decisions(keyed):
+            s = self.signer()
+            now = time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime())
+            for i in range(1_000):
+                s.s.log.carry[f"uid:{10_000_000 + i}"] = {"secrets_access": {f"default\0r{i}": [2, now]}}
+            run = s.register()
+            walks = []
+            if keyed:   # the same entries, readable only by key while the decides run
+                s.s.log.carry = KeyedOnly(s.s.log.carry)
+                s.s.log.carry.walks = walks
+            outs = []
+            try:
+                for _ in range(5):
+                    try:
+                        out = s.decide(run, TestRequesters.README)
+                    except Exception as e:   # a walk on the writer can come back as the decide's error
+                        out = {"error": repr(e)}
+                    outs.append({k: v for k, v in out.items() if k not in ("decision_id", "expires_at")})
+            finally:
+                if keyed:
+                    s.s.log.carry.walks = None
+            return outs, walks
+        plain, _ = decisions(keyed=False)
+        self.assertEqual([o.get("decision") for o in plain], ["allow"] * 5, plain)
+        keyed, walks = decisions(keyed=True)
+        self.assertEqual(walks, [], "a decide iterated log.carry:\n" + "\n".join(walks))
+        self.assertEqual(keyed, plain)
 
 
 class TestClear(Case):

@@ -2,6 +2,53 @@
 
 All notable changes to Tracekit. Versions follow [PEP 440](https://peps.python.org/pep-0440/).
 
+## 1.8.2 (2026-12-03) — more shell wrappers and Windows and PowerShell spellings read as what they do, git-host tools' branch arguments, links exempt only as sent, and a run set's second registration of a run fails verification
+
+A fix release on 1.8.1. Policy now reads more of what a call does: a command run through a wrapper reads as the command
+it runs, a delete of a home folder or a stop of the signer written in a Windows or PowerShell spelling reads as the
+delete or the stop, and a git host's MCP tools are read by the branch and release they name. The shipped packs change
+(`coding` is `2026.11-v2-115`, `dev` is `2026.11-dev-16`, `strict` is `2026.11-strict-20`), so a run's policy hash
+changes and some calls that were allowed are now held. The signer protocol (29) and the bundle format (no new `VERSIONS`
+row) are unchanged.
+
+### Changed
+- **More wrappers read as the command they run.** `screen` (and the command of `screen -X`, wherever its options sit),
+  `dtach` and `abduco`, `cgexec`, `daemonize`, `proot`, `numactl`, `prlimit`, `setpriv`, `toybox`, `xcrun` and `reflex`
+  run their arguments as a command, and a command built from another's words keeps each word's unread mark. `xargs -I`
+  puts each input word where the replace string is, a container's mount deleted by `find` or a shell script is read,
+  and so is `docker compose run` after compose's own options. Python's `-m` word that an expansion builds is held as an
+  unread program word is, and `py`, `pythonw` and `pypy` read as `python`.
+- **A home or system-folder delete reads through Windows and PowerShell spellings.** A word that starts `~\` or
+  `C:\` is read with the `\` as a separator wherever it sits; `$env:HOMEDRIVE`, `$HOME`, `%USERPROFILE%` and
+  `${env:USERPROFILE}` read as the home, `rm` and `rmdir` in PowerShell read as `Remove-Item` with its `.` and `..`
+  parts resolved, and `$(printf '%s' ~)`, `/bin/echo` and here-string substitutions read as the home where a delete
+  names one.
+- **Stops of the signer read through Windows and PowerShell** (`TK-D007`): `taskkill /FI`, `tskill`, `pskill`, `wmic`,
+  `Where-Object` on a process name, `ForEach-Object` with `Kill` and `Start-Process` of these read as stops of the
+  signer on the Bash, PowerShell and Kiro CLI `execute_pwsh` tools, and the same through an MCP process tool
+  (`TK-D025`).
+- **A git host's MCP tools are read by their branch and release arguments** (`TK-A102`, `TK-A103`). A push's branch is
+  read from every argument that names one (`branch`, `ref`, `branch_name`, `target_branch`, `base`, `head`), a missing
+  branch is the default branch on a git host's server, every release a git host creates is held, and tool names are
+  read in any spelling (`kebab-case`, camelCase) by the rules that mean them.
+- **More short-list actions are read in more spellings:** a flush named in a `redis-cli EVAL` or a `cqlsh -e`
+  (`TK-A039`), Amazon SES's bulk sends from the shell (`TK-M006`), and the secret-environment rule (`TK-D015`) now
+  reads `printenv` only where it goes into a body or an upload from stdin.
+- **A link is exempt only as it was sent.** A link the page gave is exempt from the untrusted-link rules only when the
+  call carries it exactly as it appeared; one that differs in characters the request keeps (zero-width, fullwidth) is
+  decided as a new link.
+- **A credential given on the command line inside a wrapper that is now read** (`pwsh -c`, `screen`, `dtach` and the
+  others above) is hidden from the record as it already is inside `sudo` and `env`, and a held call whose text would be
+  hidden is denied (`TK-HIDDEN-CODE`) rather than asked.
+- **Cost bounds.** Reading a Windows path, a home or drive variable, a `screen` chain, a container's mount words and a
+  `Where-Object -match` pattern takes time linear in the line, so a long line stays inside the engine's time budget.
+
+### Fixed
+- **A run set whose bundle registers a run twice fails verification** (`run-set`, and `run chain` for a run whose first
+  record is not its one `run.registered`), in the Python, TypeScript and Go verifiers. A run set that starts after
+  registry size 0 says it can't check the registrations before its range.
+- A signer run's gap in a run set is counted by kind as `late_activity`, and the Go verifier accepts it.
+
 ## 1.8.1 (2026-11-28) — package runners read as the command they run, MCP deletes chosen by an argument, more hosting-CLI deletes, Codex Code Mode in `tracekit audit`, and a FLEET view
 
 A fix release on 1.8.0, with one new view. Policy now reads more of what a call does: a command run through a package runner or manager is

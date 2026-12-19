@@ -16,9 +16,13 @@ CREATE TABLE IF NOT EXISTS tracekit_tiles (tree text, level int, idx bigint, wid
 CREATE TABLE IF NOT EXISTS tracekit_snapshots (size bigint PRIMARY KEY, mac text NOT NULL, body text NOT NULL);
 CREATE TABLE IF NOT EXISTS tracekit_meta (key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE IF NOT EXISTS tracekit_content_keys (log_id text, tenant text, run_id text, wrapped bytea NOT NULL,
-    stored double precision NOT NULL, PRIMARY KEY (log_id, tenant, run_id));
+    stored double precision NOT NULL, erased_through bigint, PRIMARY KEY (log_id, tenant, run_id));
+ALTER TABLE tracekit_content_keys ADD COLUMN IF NOT EXISTS erased_through bigint;
+CREATE INDEX IF NOT EXISTS tracekit_content_keys_stored ON tracekit_content_keys (stored) WHERE wrapped <> ''::bytea;
 CREATE TABLE IF NOT EXISTS tracekit_content (log_id text, tenant text, run_id text, seq bigint, blob bytea NOT NULL,
-    PRIMARY KEY (log_id, tenant, run_id, seq));
+    stored double precision, PRIMARY KEY (log_id, tenant, run_id, seq));
+ALTER TABLE tracekit_content ADD COLUMN IF NOT EXISTS stored double precision;
+CREATE INDEX IF NOT EXISTS tracekit_content_stored ON tracekit_content (log_id, tenant, run_id, stored);
 """
 GRANTS = """
 GRANT USAGE ON SCHEMA {schema} TO {role};
