@@ -340,6 +340,18 @@ class DevSignerEndToEnd(unittest.TestCase):
             autospawn.ensure(timeout=0.5, start_wait=1.5)
         self.assertLess(time.monotonic() - begun, 5)
 
+    def test_a_client_out_of_time_for_anothers_start_says_it_is_starting(self):
+        """#1464: a hook's first ensure spawns the signer and runs out of time while it starts; its retry, finding the
+        lock held by a signer it didn't spawn, said "pid None ... holds signer.lock but does not answer", though the log
+        said STARTING. It names the starting signer's pid and says it is starting."""
+        p = self.starting(30)
+        with self.assertRaises(autospawn.Hung) as got:
+            autospawn.ensure(timeout=0.2, start_wait=0.2)
+        message = str(got.exception)
+        self.assertIn(f"a dev signer (pid {p.pid}) was still starting when this wait ended; see ", message)
+        self.assertNotIn("pid None", message)
+        self.assertNotIn("does not answer", message)
+
     def test_a_client_that_finds_the_signer_stopping_starts_the_next_once_it_exits(self):
         """Review of 1.5.3: a client that found signer.lock held and nothing answering (a `tracekit down` while an agent
         runs, an idle exit racing a hook) waited out its 10 s for that signer, which was exiting, and started none."""
