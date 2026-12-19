@@ -15,7 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from factories import wait_for  # noqa: E402
 from test_signer_service import tmpdir  # noqa: E402
-from tracekit import cli, run_page  # noqa: E402
+from tracekit import cli, run_page, view  # noqa: E402
 from tracekit.sdk.client import Client  # noqa: E402
 from tracekit.signer import service as svc  # noqa: E402
 
@@ -97,9 +97,45 @@ class ExportHtml(unittest.TestCase):
         self.assertIn("a person", page)
         self.assertIn("it will not show: prompts, commands, file paths", said)
         self.assertIn("run.tkb holds the signed records, which can include file paths", said)
-        # approver names come only with --content
-        [approver] = {r["event"]["data"]["approver"] for r in self.records() if r["event"]["type"] == "approval"}
-        self.assertNotIn(f"<td>{approver}</td>", page)
+
+    def approver(self):
+        """The approver as the page would name it (view._who of the signed identity)."""
+        [d] = [r["event"]["data"] for r in self.records() if r["event"]["type"] == "approval"]
+        return view._who(d["approver_identity"]) if d.get("approver_identity") else d["approver"]
+
+    @unittest.skipUnless(hasattr(__import__("socket"), "AF_UNIX"), "the content vault is read over a Unix socket")
+    def test_the_approver_is_named_only_with_content(self):
+        name = self.approver()
+        _, page, _ = self.export()
+        self.assertNotIn(run_page.esc(name), page)
+        _, page, _ = self.export("--content")
+        self.assertIn(f"<td>{run_page.esc(name)}</td>", page)   # the check above can fail
+
+    def test_the_page_opens_with_one_sentence_and_says_what_it_checked_against(self):
+        _, page, _ = self.export()
+        self.assertIn("<p class=lead>claude-code made 4 tool calls in this run, 1 of them held for an answer, and its "
+                      "signed record checks out: nothing in it changed after signing.</p>", page)
+        self.assertIn("<table class=kv><tr><th>check</th><th>result</th></tr><tr><td>integrity</td><td><span class=ok>VERIFIED</span>",
+                      page)
+        self.assertRegex(page, r"<td>checked against</td><td>the log key this store holds \(SHA-256 <code>[0-9a-f]{64}"
+                               r"</code>\): the records match it")
+        self.assertIn("NOT PROOF AGAINST THE AGENT", page)   # the verifier's own line for a same-user signer
+
+    def test_an_open_run_is_amber_not_red(self):
+        rep = mock.Mock(log_fingerprint=None, assurance="dev", isolation={}, boxed=(0, []), anchoring=None, checks=[])
+        review = {"agent": "a", "first_ts": "t0", "last_ts": "t1", "state": "open", "records": 2, "holds": {},
+                  "integrity": "VERIFIED TO HEAD 2 (open)", "assurance": "dev", "gaps": {}, "incidents": [],
+                  "constraints": [], "coverage": None}
+        with mock.patch.object(run_page.view, "review", return_value=review):
+            page = run_page.page("r1", [{"event": {"type": "run.start"}}], rep, 0, "b.tkb", "0" * 64)
+        self.assertIn("<span class=warn>VERIFIED TO HEAD 2 (open)</span>", page)
+        self.assertIn("checks out so far: the run had not ended", page)
+
+    def test_the_verdict_table_fits_a_390px_screen(self):
+        _, page, _ = self.export()
+        # long words (the SHA-256, the key's fingerprint) wrap inside their cell instead of widening the table
+        self.assertIn("overflow-wrap:anywhere", page)
+        self.assertIn("@media (max-width:480px)", page)
 
     def test_the_page_opens_with_no_network_request(self):
         _, page, _ = self.export()
@@ -144,6 +180,7 @@ class ExportHtml(unittest.TestCase):
         code, page, said = self.export()
         self.assertEqual(code, 1, said)
         self.assertIn("FAILED", page)
+        self.assertNotIn("will show", said)   # nothing of the run is disclosed, so no disclosure
         self.assertNotIn("Bash", page)
         for marker in MARKERS.values():
             self.assertNotIn(marker, page)

@@ -1568,8 +1568,8 @@ def _export_html(a, cfg, reader, tenant, note, show=print):
         content = read(a.run, [r for r in records if view.wanted(r)]) if read else {}
     # under --json, stdout carries only the JSON object
     say = (lambda s: print(s, file=sys.stderr)) if a.json else show
-    for line in run_page.disclosure(a.html, a.out, a.content):
-        say(line)
+    for line in run_page.disclosure(a.html, a.out, a.content) if not code and records else ():
+        say(line)   # a FAILED page discloses nothing of the run
     sha = run_page.digest(a.out) if os.path.exists(a.out) else ""
     page = run_page.page(a.run, records, rep, code, os.path.basename(a.out), sha, content)
     write_atomic(a.html, page.encode("utf-8"))

@@ -1130,8 +1130,9 @@ It writes the run's bundle (`run.tkb`) first, verifies that file as `tracekit vi
 only from the records that check returned. A run that does not verify gets a page that says FAILED and names the
 failed checks, nothing from its records, and the command exits 1.
 
-The page, top to bottom: the run (id, agent, times, state, records); the verdict (integrity, assurance, anchoring,
-whether the signer ran as the agent's user, the bundle's name and SHA-256, and the `tracekit verify` command to check
+The page, top to bottom: the run (id, agent, times, state, records) and one sentence on what it did and whether its
+record checks out; the verdict (integrity, what it was checked against, assurance, anchoring, the verifier's lines on
+whether the signing key was out of the agent's reach, the bundle's name and SHA-256, and the `tracekit verify` command to check
 it offline); calls by tool name and decision; holds by outcome and each answer, by the kind of who answered (a person,
 an agent, a standing grant), how and when; gaps by kind; counts of workspace changes; incidents, constraints and run
 marks by kind and state; coverage. A run exported before its `run.final` says that the verdict covers what was
@@ -1139,9 +1140,9 @@ recorded up to the export.
 
 **Private by default.** Without `--content` the page holds no prompt, command, file path, tool argument, model text,
 approver name, or reason text a person or an agent wrote. `--content` (the dev store or `--data-dir`) adds each call's
-arguments, the changed files and who answered each hold, read through the content vault as `tracekit report --content`
-reads them: each read is a signed `content.accessed` record. Before writing, the command prints what the file will
-disclose. The bundle beside the page is not private the way the page is: it holds the signed records, which can
+arguments and the changed files, read through the content vault as `tracekit report --content` reads them (each read is
+a signed `content.accessed` record), and who answered each hold, from the signed approval records. Before writing a
+run's page, the command prints what the file will disclose. The bundle beside the page is not private the way the page is: it holds the signed records, which can
 include file paths, so share it only with someone who should see them. Checking the page's verdict offline needs it.
 
 ## A run that ended without finishing

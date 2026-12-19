@@ -4,7 +4,8 @@ opens in any browser with no server and no network request: inline CSS, no scrip
 Private by default: the page is built from the records verify.v2 returned for the bundle written beside it
 (view.check), as counts, tool names, decisions and kinds. No prompt, command, path, argument, model text, approver
 name or reason a person or an agent wrote. `content` (from --content) adds each call's arguments, the workspace's
-file names and who answered each hold, read through the content vault (each read a signed content.accessed record).
+file names, read through the content vault (each read a signed content.accessed record), and who answered each hold,
+from the signed approval records.
 A run that does not verify gets a page that says FAILED and names the failed checks, nothing from its records."""
 import collections
 import hashlib
@@ -12,21 +13,24 @@ import html
 import json
 
 from . import view
-from .verify import anchoring, same_user
+from .verify import anchoring, protection
 
 STYLE = """
 body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:#f6f6f4;color:#1b1b1b}
 main{max-width:920px;margin:0 auto;padding:24px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 8px;border-bottom:1px solid #ccc;padding-bottom:4px}
-.sub{color:#555}.ok{color:#11632f;font-weight:600}.bad{color:#a11;font-weight:600}
+.sub{color:#555}.ok{color:#11632f;font-weight:600}.bad{color:#a11;font-weight:600}.warn{color:#8a5a00;font-weight:600}
+.lead{font-size:15px;margin:8px 0 0}
+.kv td:first-child{white-space:nowrap;overflow-wrap:normal;width:1%}
 table{border-collapse:collapse;width:100%;background:#fff}td,th{border:1px solid #ddd;padding:4px 8px;text-align:left;
-vertical-align:top}th{background:#efefec;font-weight:600}table+table{margin-top:10px}code,pre{font:12px/1.4 ui-monospace,Consolas,monospace}
+vertical-align:top;overflow-wrap:anywhere}th{background:#efefec;font-weight:600}table+table{margin-top:10px}code,pre{font:12px/1.4 ui-monospace,Consolas,monospace}
 pre{white-space:pre-wrap;word-break:break-all;margin:0}
 .note{background:#fff8e1;border:1px solid #e6c65c;padding:8px 12px}
 .failed{font-size:40px;color:#a11;font-weight:700;margin:40px 0 8px}
+@media (max-width:480px){main{padding:12px}td,th{padding:4px 6px}}
 @media (prefers-color-scheme:dark){body{background:#151515;color:#e6e6e6}table{background:#1e1e1e}
 td,th{border-color:#333}th{background:#262626}.sub{color:#aaa}h2{border-color:#444}.ok{color:#5fd38a}
-.bad,.failed{color:#ff6b6b}
+.bad,.failed{color:#ff6b6b}.warn{color:#f0b04a}
 .note{background:#2a2414;border-color:#6b5a22}}
 """
 
@@ -54,7 +58,8 @@ def disclosure(page_name, bundle_name, content):
              "kinds, counts of workspace changes, the verify verdict")
     if content:
         return [f"{page_name} will show: {shown}, and each call's arguments, the changed files' names and who "
-                "answered each hold (read from the content vault, each read signed as content.accessed)",
+                "answered each hold (the arguments and file names read from the content vault, each read signed as "
+                "content.accessed; who answered from the signed approval records)",
                 f"{bundle_name} holds the signed records, which can include file paths: share it only with someone "
                 "who should see them"]
     return [f"{page_name} will show: {shown}",
@@ -69,10 +74,10 @@ def _row(*cells, head=False):
     return "<tr>" + "".join(f"<{tag}>{c}</{tag}>" for c in cells) + "</tr>"
 
 
-def _table(head, rows, empty="none"):
+def _table(head, rows, empty="none", cls=None):
     if not rows:
         return f"<p class=sub>{empty}</p>"
-    return "<table>" + _row(*head, head=True) + "".join(_row(*r) for r in rows) + "</table>"
+    return (f"<table class={cls}>" if cls else "<table>") + _row(*head, head=True) + "".join(_row(*r) for r in rows) + "</table>"
 
 
 def _doc(title, body):
@@ -171,19 +176,31 @@ def page(run_id, records, rep, code, bundle_name, bundle_digest, content=None):
                  f"<p class=note>This run was {esc(r['state'])} when it was exported: the verdict covers what was "
                  "recorded up to then, not the run's end.</p>")
     anchor = anchoring(rep)
+    integrity = r["integrity"]
+    # VERIFIED TO HEAD n (open) is not a failure: amber, not FAILED's red
+    tone = "ok" if integrity == "VERIFIED" else "warn" if str(integrity).startswith("VERIFIED") else "bad"
+    calls, holds = sum(sum(n.values()) for n in tools.values()), sum(r["holds"].values())
+    lead = (f"{esc(r['agent'] or 'The agent')} made {calls} tool call{'s' if calls != 1 else ''} in this run"
+            + (f", {holds} of them held for an answer" if holds else "")
+            + (", and its signed record checks out: nothing in it changed after signing." if tone == "ok" else
+               ", and its signed record checks out so far: the run had not ended when it was exported."))
+    fp = getattr(rep, "log_fingerprint", None)
+    against = ("the log key this store holds" + (f" (SHA-256 <code>{esc(fp)}</code>)" if fp else "")
+               + ": the records match it and none changed after it signed them. That this key is the signer's you "
+               "trust is not shown here; <code>tracekit verify</code> with the operator's trust file shows it.")
+    signer = "<br>".join(esc(line) for line in protection(rep, getattr(rep, "assurance", "") or "", False))
     body = [f"<h1>Run <code>{esc(run_id)}</code></h1>",
             f"<p class=sub>agent {esc(r['agent'] or 'agent')} · {esc(r['first_ts'])} to {esc(r['last_ts'])} · state "
-            f"{esc(r['state'])} · {r['records']} records</p>", open_note,
+            f"{esc(r['state'])} · {r['records']} records</p>", f"<p class=lead>{lead}</p>", open_note,
             "<h2>Verdict</h2>",
             _table(("check", "result"), [
-                ("integrity", f"<span class={'ok' if r['integrity'] == 'VERIFIED' else 'bad'}>"
-                              f"{esc(r['integrity'])}</span>"),
+                ("integrity", f"<span class={tone}>{esc(integrity)}</span>"),
+                ("checked against", against),
                 ("assurance", esc(r["assurance"])),
                 *((("anchoring", esc(anchor)),) if anchor else ()),
-                ("signer", "ran as the agent's own user (same-user): the agent could reach its key"
-                 if same_user(rep) else "not the agent's user"),
+                ("signer", signer),
                 ("bundle", f"<code>{esc(bundle_name)}</code>"),
-                ("SHA-256", f"<code>{esc(bundle_digest)}</code>")]),
+                ("SHA-256", f"<code>{esc(bundle_digest)}</code>")], cls="kv"),
             ("<p>Check it offline: this page is a summary; the evidence is the bundle, so checking it needs "
              f"<code>{esc(bundle_name)}</code>. With the signer's trust file (<code>tracekit signer trust -o "
              f"trust.json</code>, from its operator), run <code>tracekit verify {esc(bundle_name)} --trust trust.json "
