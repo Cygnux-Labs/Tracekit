@@ -25,7 +25,10 @@ report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
                     [--until DATE] [--tenant T] [--content] [--prices FILE] [--json]
-                    [--data | --security | --share]
+                    [--data | --security | --share] [--merged DIR [--branch B] [--forge github|none]]
+
+--merged DIR adds how many lines the verified runs wrote reached a branch of the repository at DIR, by whether a person
+reviewed them (merged.py).
 
 --json --share is refused.
 """
@@ -1036,19 +1039,20 @@ def verify_store(cfg, vkeys, select, on_verified=None, say=None):
 
 
 def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False, data=False, data_content=False):
+          prices_source=None, work_content=False, security=False, data=False, data_content=False, merged=None):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
     `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
     `data`: add the --data object; `data_content`: read its private paths and call arguments.
     `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
-    view.dev_content_source's `say` adds to while the report is built)."""
+    view.dev_content_source's `say` adds to while the report is built). `merged`: {cwd, branch, forge, api?}, to add
+    the --merged object (merged.measure over the verified runs' workspace changes, read through `content`)."""
     vkeys, note = view.store_trust(cfg, log_vkey)
     tr = view.Translator(view.policy_reasons([cfg["policy"]] if cfg.get("policy") else [],
                                              cfg.get("data_dir") and os.path.join(cfg["data_dir"], "policies")))
     rules, waits, alerts, unread, hold_examples = {}, [], [], collections.Counter(), {}
-    work_runs, data_runs = [], []
+    work_runs, data_runs, whole_runs = [], [], []   # whole_runs: every verified run's records, for --merged
     approved_retries_outside = {}
     totals = {k: collections.Counter() for k in ("decisions", "holds", "answered", "gaps", "retries")}
     words, first_ts = {}, None   # first_ts: the first record in the window, of any run
@@ -1089,6 +1093,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
         nonlocal first_ts
         mine = [x for x in records if since <= ts_seconds(x["event"]["ts"]) < until]
         work_runs.append((key, row["agent"], row["identity"], mine))
+        if merged:
+            whole_runs.append((key, records))
         if data:
             data_runs.append((key, row["agent"], row["identity"],
                               mine + _data_coverage(records, since, until)))
@@ -1220,6 +1226,8 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                      "unanswered": result["holds"]["oversight"]["unanswered"] if counted else None},
             "observed_effects": {"runs": len(observed_runs) if counted else None,
                                  "verified_runs": len(ok)}}
+    if merged:
+        result["merged"] = _merged(merged, whole_runs, content, since, until, alerts)
     if data:
         result["data"] = _data_report(data_runs, args, data_content,
                                       unread_reasons,
@@ -1227,6 +1235,29 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                                       approved_retries_outside)
         result["data"]["not_listed"] = [x["run_id"] for x in runs if x["verdict"] != "verified"]
     return result
+
+
+def _merged(opts, runs, content, since, until, alerts):
+    """merged.measure over verified `runs` ([(key, records)]): each run's workspace effects are opened through
+    `content` (one signed content.accessed per read), with their salts; a run whose content can't be read counts
+    nothing."""
+    opened = []
+    for key, records in runs:
+        effects = [x for x in records if x["event"]["type"] == "ext"
+                   and (x["event"].get("data") or {}).get("name") == "workspace.effect"]
+        salts, got = {}, {}
+        if effects and content:
+            try:
+                got = content(key[1], effects, salts=salts)
+            except EvidenceAlert as x:   # the vault's content does not open its record: nothing of the run counts
+                alerts.append(f"CONTENT NOT SHOWN for run {key[1]}: {x}")
+                got, salts = {}, {}
+        opened.append({"run_id": key[1], "records": records, "opened": got, "salts": salts})
+    from . import merged as merged_lines   # merged reads proof, which reads report
+    out = merged_lines.measure(opts["cwd"], opts["branch"], since, until, opened, opts["forge"],
+                               **({"api": opts["api"]} if opts.get("api") else {}))
+    out["content_read"] = bool(content)
+    return out
 
 
 def _iso(secs):
@@ -1996,6 +2027,9 @@ def text(rep, config=None, data_dir=None, work_content=False):
         o = rep["outages"]
         out += ["", f"Signer outages: {o['windows']:,}, {o['events']:,} event{'s' * (o['events'] != 1)} in the hooks' "
                 f"accounts" + (f" ({o['failed']:,} failed its integrity check)" if o["failed"] else "")]
+    if rep.get("merged"):
+        from . import merged as merged_lines
+        out += merged_lines.text(rep["merged"], work_content)
     out += ["", *_integrity_lines(rep), "", *_operator_lines(rep, config, data_dir)]
     return "\n".join(_escaped(line) for line in out)
 
@@ -2103,6 +2137,12 @@ def main(argv=None):
     ap.add_argument("--prices", metavar="FILE", help="a JSON price table (as `tracekit cost --prices` takes it): "
                     "Work done then shows cost for the models it names; with none it shows tokens only")
     ap.add_argument("--json", action="store_true", help="print the report as one JSON object")
+    ap.add_argument("--merged", metavar="DIR", help="add how many lines the verified runs wrote reached --branch of the "
+                    "git repository at DIR in the window, by whether a person reviewed them (reads each run's "
+                    "workspace records: a signed content.accessed record each)")
+    ap.add_argument("--branch", default="main", help="with --merged: the branch (default: main)")
+    ap.add_argument("--forge", choices=("github", "none"), default="github", help="with --merged: where reviews are "
+                    "read (github: through `gh api`; none: every line is unknown)")
     o = ap.add_mutually_exclusive_group()
     o.add_argument("--share", action="store_true", help="print its counts alone, to post as a field report: no run id, "
                                                        "path, identity, time or call")
@@ -2119,6 +2159,12 @@ def main(argv=None):
         ap.error("--security reads no call content: drop --content")
     if a.content and a.config:
         ap.error("--content is for the dev store or --data-dir")
+    if a.merged and (a.share or a.security or a.data):
+        ap.error("--merged is a section of the main report: drop --share, --security or --data")
+    if a.merged and a.config:
+        ap.error("--merged reads workspace records from the vault: use the dev store or --data-dir")
+    if (a.branch != "main" or a.forge != "github") and not a.merged:
+        ap.error("--branch and --forge go with --merged")
     if a.since >= (time.time() if a.until is None else a.until):
         ap.error("--since must be before --until (default: now)")
     try:
@@ -2134,7 +2180,7 @@ def main(argv=None):
         if not (a.share or a.security or a.data and not a.content):
             if dev:
                 content = view.dev_content_source("tracekit report", running, notes.append)
-            elif a.content:
+            elif a.content or a.merged:
                 # lean: --data-dir --content hashes the store twice (here, then in verify_store); reuse the result in
                 # verify_store if --content on large stores gets slow
                 allowed = view.content_allowed(cfg, "tracekit report", a.log_vkey)
@@ -2148,7 +2194,8 @@ def main(argv=None):
                     say=lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes=notes,
                     prices=prices, prices_source=a.prices and os.path.basename(a.prices),
                     work_content=a.content and not a.security and not a.data, security=a.security,
-                    data=a.data, data_content=a.data and a.content)
+                    data=a.data, data_content=a.data and a.content,
+                    merged=a.merged and {"cwd": a.merged, "branch": a.branch, "forge": a.forge})
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
