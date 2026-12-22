@@ -459,6 +459,48 @@ an OpenCode call its hook can't decide (the plugin passes the model's arguments 
 Antigravity CLI pre-tool call its hook can't decide (its command names the event), a Cline pre-tool call its hook can't
 decide (its command names the event), and, in every hook, a payload nested too deep to read.
 
+## Which tools a repository uses
+
+`tracekit status --repo [PATH]` (experimental) lists the AI coding tools a repository has marks of, and for each whether
+Tracekit recorded runs of it there. A tool with a mark and no runs may be working untraced.
+
+```
+$ tracekit status --repo calc
+repository  /tmp/demo/calc
+Cursor      present in the repo (.cursor/); 1 verified run recorded here (matched by working directory only)
+Codex       present in the repo (AGENTS.md, a shared convention, not proof of Codex); no matching runs recorded
+runs from   /tmp/demo/signer/ledger/ledger.jsonl
+note        the marks are names on disk, a hint of what someone set up and not proof that it ran; a tool with a mark and no runs may be working untraced
+```
+
+**The marks** are names at the top of the working tree, kept in one table (`MARKS` in `tracekit/repo_status.py`):
+
+| Tool | Marks | From |
+|---|---|---|
+| Claude Code | `CLAUDE.md`, `.claude/` | [Claude Code's memory page](https://code.claude.com/docs/en/memory) |
+| Cursor | `.cursor/` | [Cursor's rules page](https://cursor.com/docs/rules) |
+| Codex | `AGENTS.md`, `.codex/` | [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [config](https://learn.chatgpt.com/codex/config-file/config-basic) |
+
+A mark is a hint of what someone set up, not proof that it ran, and it never counts as a run. `AGENTS.md` is a shared
+convention that other tools read too, so it is no proof of Codex. Only names are read: no file in the repository is
+opened, no link is followed and nothing in it is written. Marks deeper in the tree aren't looked for.
+
+**The runs** are the verified ones of the dev signer's store and of the v1 ledger, each counted once. A run that doesn't
+verify is left out and named in one line, and the command exits 1 (2 when `PATH` is in no git work tree). `--json` prints
+the same answer as one object.
+
+- **A run is matched by the working directory it started in**, compared as recorded and as its real path (macOS's `/tmp`
+  is a link) with the top of the work tree. A repository nested in this one is another repository. The answer says
+  "working directory only": it is the hook's word, and a path on another machine can read the same.
+- **A signed HEAD backs up a match and never makes one**: every clone of a repository has the same commits.
+- **"can't tell"** is not "no matching runs recorded": the tool's runs name no working directory, or a store couldn't be
+  read (system mode's belongs to its signer's user).
+
+A v1 `run.start` signs the working directory. **A v2 record signs none**, so v2 runs are "can't tell" by default. With
+`--content`, Claude Code's v2 runs are placed by the `cwd` of the first transcript line the dev signer's
+[content vault](privacy.md) keeps, checked against its signed commitment: one signed `content.accessed` record a run. The
+other apps' v2 runs keep no working directory, so they stay "can't tell".
+
 ## On the v2 signer
 
 The v2 hooks (the commands at the top of this page) run `python -I -m tracekit.integrations.harness_hooks <agent> <event>`: the same mapping as above, then the
