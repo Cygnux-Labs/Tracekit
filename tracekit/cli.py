@@ -374,6 +374,11 @@ def _parser():
 
     p = sub.add_parser("status", help="what is set up here: hooks, signer, policy, capture sources")
     p.add_argument("--json", action="store_true", help="print everything it found as one JSON object")
+    p.add_argument("--repo", nargs="?", const=".", metavar="PATH", help="instead: which AI coding tools the repository at "
+                   "PATH (default: here) has marks of, and whether Tracekit recorded runs of them there (experimental; "
+                   f"{wiki_url('docs/coding-agents.md', 'which-tools-a-repository-uses')})")
+    p.add_argument("--content", action="store_true", help="with --repo: read the working directory of Claude Code's v2 "
+                   "runs from the dev signer's content vault (a signed content.accessed record for each run)")
     p = sub.add_parser("up", help="start the local signer (dev mode), or find the running one")
     p.add_argument("--wait", action="store_true", help="return once it answers")
     p.add_argument("--no-witness", action="store_true", help="no public witness for the dev signer (restarts it; "
@@ -977,6 +982,18 @@ def _run(a):
             return 1
         print(f"tracekitd installed as a separate user; socket {cfg['socket']}; hooks: {settings or 'not installed'}")
         return 0
+    if a.cmd == "status" and a.content and a.repo is None:
+        print("tracekit status: --content is for --repo", file=sys.stderr)
+        return 2
+    if a.cmd == "status" and a.repo is not None:
+        from . import repo_status
+        try:
+            doc = repo_status.build(a.repo, a.content, lambda s: print(f"tracekit status: {s}", file=sys.stderr))
+        except (OSError, ValueError) as e:
+            print(f"tracekit status: {e}", file=sys.stderr)
+            return 2
+        print(json.dumps(doc, indent=2) if a.json else repo_status.text(doc))
+        return 0 if doc["verified"] else 1   # as tracekit report: 1 when the store or a run fails its check
     if a.cmd == "status":
         from . import install
         from .sdk import autospawn
