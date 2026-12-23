@@ -1114,6 +1114,45 @@ report is the operator's view of the operator's own store, so its verdicts are o
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
 
+### Merged agent lines
+
+How much code agents wrote reached `main` without a person reviewing it? `--merged DIR` adds a section that answers
+from the git repository at `DIR`:
+
+```
+tracekit report --merged . [--branch main] [--forge github|none] [--since 7d] [--content] [--json]
+```
+
+It walks the branch's first-parent commits in the window. For each, it hashes every version of each touched file in
+the merge's range (parent..commit) and opens it against the `workspace.effect` digest commitments of the verified runs,
+each with its record's salt from the content vault (a signed `content.accessed` record per read, so `--merged` needs
+the dev store or `--data-dir`). A line the commit adds counts as an agent's when its text is in a version an agent left
+exactly; a person's later edits never count. Then each change goes in one bucket:
+
+- **reviewed**: a pull request merged it, and someone other than its author, not a bot or an app, has an `APPROVED`
+  latest review whose `commit_id` is the PR's head at merge;
+- **not reviewed**: a direct push, a PR merged with no approval, one approved only by its author or a bot, or one whose
+  approvals are of an earlier commit (the lines after it were not reviewed);
+- **unknown**: anything the forge could not answer in full: no `gh`, no credentials, an error on any page (reviews and
+  PR lookups read every page with `gh api --paginate`), or more than one PR that could have merged it. With
+  `--forge none` every line is unknown. Unknown is never counted as reviewed.
+
+```
+Merged agent lines (main): 10 lines in 4 changes
+  reviewed           2  (1 change)
+  not reviewed       8  (3 changes)
+  unknown            0  (0 changes)
+  Unknown is never counted as reviewed.
+  2b1c0f4  PR #1      reviewed          2 lines
+  9e07a1d  no PR      not reviewed      4 lines
+  c4d2e88  PR #3      not reviewed      1 line
+  51f9b03  PR #4      not reviewed      3 lines
+```
+
+`--content` adds, under each change, why it is in its bucket and who approved it (`approved an earlier commit (a1b2c3d),
+not the merged head e4f5a6b: the lines after it were not reviewed (alice)`). `--json` puts it all under `merged`. What
+it can't see is in [limits](limits.md#merged-agent-lines-tracekit-report---merged).
+
 ## A run that ended without finishing
 
 When an agent app crashes or is killed, its run stays open; after `idle_s` without a call (an hour by default) the
