@@ -134,12 +134,16 @@ def log():
 
 
 def fixed(path):
-    """The zip at `path` rewritten with fixed entry times: the kit regenerates to the same bytes."""
+    """The zip at `path` rewritten with fixed entry times: the kit regenerates to the same bytes on every platform
+    (`ZipInfo`'s own default for `create_system` is the host's, 0 on Windows and 3 elsewhere: pinned here so the
+    bytes don't depend on which regenerated them)."""
     with zipfile.ZipFile(path) as z:
         entries = [(i.filename, z.read(i)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w") as z:
         for name, data in entries:
-            z.writestr(zipfile.ZipInfo(name, (2026, 10, 9, 12, 0, 0)), data, zipfile.ZIP_DEFLATED)
+            info = zipfile.ZipInfo(name, (2026, 10, 9, 12, 0, 0))
+            info.create_system = 3
+            z.writestr(info, data, zipfile.ZIP_DEFLATED)
     return path
 
 
@@ -636,6 +640,45 @@ def vectors():
         "run-label-two-policies-omitted", first, after(secret), after(sent), policy_dir=policies), t, 1, "FAILED",
          failed_check=["run labels"], addon="run labels", needs="1.8.0",
          decided_by="§3 (run labels), §11 step 9 (each record under the policy its decision names)")
+
+    # policy binding (#1367): a decision's policy_hash/engine checked against the ext policy.bound before it in
+    # chain order, never a self-reported match
+    PB_A, PB_B, PB_ENGINE = "sha256:" + "11" * 32, "sha256:" + "22" * 32, "re2@1.0"
+
+    def pb_bound(h):
+        return ("ext", {"name": "policy.bound", "policy_hash": h, "engine": PB_ENGINE}, {})
+
+    def pb_decision(h, tcid="t1"):
+        return ("policy.decision", {"tool_use_id": tcid, "decision": "allow", "rule_ids": [],
+                                    "policy_hash": h, "engine": PB_ENGINE}, {"tool_call_id": tcid})
+
+    def pb_bundle(name, *records):
+        lg = log()
+        lg.add("run.registered", {"agent": {"name": "agent"},
+                                  "identity": {"scheme": "token", "subject": "svc", "attested": True}})
+        for typ, data, fields in records:
+            lg.add(typ, data, **fields)
+        lg.final()
+        return bundle_of(lg, name)
+
+    case("a decision matching its run's first policy.bound", pb_bundle(
+        "policy-binding-live-registered", pb_bound(PB_A), pb_decision(PB_A)),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding), §11 step 9")
+    case("a decision matching the policy a second policy.bound rebound after a restart", pb_bundle(
+        "policy-binding-live-loaded", pb_bound(PB_A), pb_decision(PB_A, "t1"), pb_bound(PB_B), pb_decision(PB_B, "t2")),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: the signer rebinds whenever the live policy differs from the one last "
+                     "bound), §11 step 9")
+    case("a decision naming a policy other than the one bound", pb_bundle(
+        "policy-binding-mismatch", pb_bound(PB_A), pb_decision(PB_B)),
+         t, 1, "FAILED", failed_check=["policy binding"], addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: never silently read as matching), §11 step 9")
+    case("a decision with no policy.bound before it", pb_bundle(
+        "policy-binding-unverifiable", pb_decision(PB_A)),
+         t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
+         decided_by="§3 (policy binding: unverifiable, never a mismatch), §11 step 9")
+
     case("an agent's approval", closed(
         "agent-approval",
         ("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["PAY"], "decision_id": "d1",

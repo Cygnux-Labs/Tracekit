@@ -91,6 +91,7 @@ class TestImport(Signer):
         self.assertEqual(sorted(e["run_id"] for e in regs), sorted([f"otel:{other}", f"otel:{TRACE}"]))
         for e in regs:
             self.assertEqual((e["tenant"], e["source"], e["tier"], e["data"]["fidelity"]), ("acme", "import", "T3", "none"))
+            self.assertNotIn("policy_hash", e["data"])   # an imported run decides nothing: no policy is ever bound
         calls = [e for e in self.events("tool.call") if e["run_id"] == f"otel:{TRACE}"]
         self.assertEqual(sorted(e["span_id"] for e in calls), ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"])
         for r in ts.records(self.dir):

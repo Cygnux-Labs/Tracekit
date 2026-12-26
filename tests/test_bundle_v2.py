@@ -295,6 +295,23 @@ def float_gap_bundle(log, out, spelled=b"2.0", **over):
     return out
 
 
+def policy_binding_bundle(log, out, bound=(), decision=None):
+    """Export to `out` a run holding an ext policy.bound record for each of `bound` ({policy_hash, engine}), then
+    one policy.decision (always with a policy_hash/engine, as every signer-written one carries): the last of
+    `bound`, or a value nothing bound before it when `bound` is empty, `decision` overriding either."""
+    log.epoch(KEY1)
+    log.register()
+    for b in bound:
+        log.add("ext", {"name": "policy.bound", **b})
+    default = bound[-1] if bound else {"policy_hash": "sha256:" + "1" * 64, "engine": "regex@1"}
+    data = {"tool_use_id": "t1", "decision": "allow", "rule_ids": [], "policy_hash": default["policy_hash"],
+            "engine": default["engine"], **(decision or {})}
+    log.add("policy.decision", data, tool_call_id="t1")
+    log.final()
+    export(log.store, "acme", "run-a", log.note(), out)
+    return out
+
+
 DROP_WARNING = ("{} event(s) of this outage aren't in the record: the hook left them undescribed (it keeps at most 1,000 "
                 "lines or 8 MiB unsent; that a cap was reached is the hook's word)")
 
@@ -1976,6 +1993,33 @@ class TestExt(Case):
                                      "signer signed them after the gap, the hook's word and not a decision or a result")
                 manifest = json.loads(v2.read_zip(out)["manifest.json"])
                 self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), ("1.4.0", "1.9.0"))
+
+    @unverified_bundles   # one case names a policy other than the one bound, on purpose
+    def test_a_decision_is_checked_against_the_last_policy_bound_before_it(self):
+        """ext.policy.bound (1.9.0, #1367): what a decision's policy_hash/engine is checked against. It needs only
+        the ext slot (1.4.0) to verify, and 1.9.0 to be interpreted; a decision before any binding is unverifiable
+        for this one check, always a pass (an ext name is not critical), never read as a mismatch."""
+        one, two = {"policy_hash": "sha256:" + "1" * 64, "engine": "regex@1"}, {"policy_hash": "sha256:" + "2" * 64,
+                                                                                "engine": "regex@2"}
+        for name, bound, over, fails in (
+                ("matches what was bound", (one,), {}, False),
+                ("matches the second of two bindings", (one, two), two, False),
+                ("names a policy other than the one bound", (one,), two, True),
+                ("no binding at all", (), {}, False)):
+            with self.subTest(name):
+                out = policy_binding_bundle(self.log(f"pb-{random.random()}"), os.path.join(self.d, f"p{random.random()}.tkb"),
+                                            bound=bound, decision=over)
+                if fails:
+                    self.assert_fails(out, "policy binding")
+                    continue
+                rep, code = self.verify(out)
+                self.assertEqual(code, 0, rep.checks)
+                check = "policy binding" if bound else "policy binding (unverifiable)"
+                [line] = [c for c in rep.checks if c["check"] == check]
+                self.assertEqual(line["status"], "pass", line)
+                manifest = json.loads(v2.read_zip(out)["manifest.json"])
+                want = ("1.4.0", "1.9.0") if bound else (VERIFIER_MIN_VERSION, VERIFIER_MIN_VERSION)
+                self.assertEqual((manifest["verifier_min_version"], manifest["verifier_version"]), want)
 
     def test_a_whole_number_a_spool_window_spells_as_a_float_is_read_as_that_number(self):
         """`"next":2.0` signs the same canonical bytes as 2 and the TypeScript verifier can't tell them apart: neither may
