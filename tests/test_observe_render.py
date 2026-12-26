@@ -4,6 +4,7 @@ per-response script nonce, tampered bundles are refused, and the access token ne
     python3 -m pytest tests/test_observe_render.py -v
 """
 import http.client
+import io
 import json
 import os
 import re
@@ -291,6 +292,21 @@ class ObserveBundle(unittest.TestCase):
         os.remove(out)
         self.assertNotEqual(observe.main(["--bundle", bad, "--export", out]), 0)
         self.assertFalse(os.path.exists(out))
+
+    def test_a_bad_price_table_is_one_error_line(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        good, _ = make_bundle(d)
+        broken = os.path.join(d, "prices.json")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write('{"models": {')
+        out = os.path.join(d, "o.html")
+        for path in (broken, os.path.join(d, "missing.json")):
+            with self.subTest(path), mock.patch("sys.stderr", new=io.StringIO()) as err:
+                self.assertEqual(observe.main(["--bundle", good, "--export", out, "--prices", path]), 2)
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+                self.assertTrue(err.getvalue().startswith(f"tracekit observe: --prices {path}: "), err.getvalue())
+                self.assertFalse(os.path.exists(out))
 
     def test_static_pages_carry_a_csp(self):
         d = tempfile.mkdtemp()

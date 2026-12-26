@@ -1,6 +1,7 @@
-"""The signer RPC contract, version 31: one JSON Schema per request and response, the error shape, and `SignerAPI`.
+"""The signer RPC contract, version 32: one JSON Schema per request and response, the error shape, and `SignerAPI`.
 
-Frozen: a change to any schema here is a new RPC_VERSION. Version 31 adds observe_workspace's `head` (the repository's
+Frozen: a change to any schema here is a new RPC_VERSION. Version 32 adds review_finding's rule TK-X115 (an install
+denial contradicted by the run). Version 31 adds observe_workspace's `head` (the repository's
 HEAD commit the hook's look saw, from git status's `# branch.oid`, or `(initial)` before the first commit: where the work
 happened, which the signer records in the ext `workspace.effect` as the hook's word). Version 30 adds `observe_workspace` (the hook's report of what
 changed on disk around a tool call, which the signer commits to as an `ext` record `workspace.effect`) and `complete`'s
@@ -69,7 +70,7 @@ from typing import Protocol
 from tracekit.format.canon import MAX_SAFE_INT
 from tracekit.schema import _check
 
-RPC_VERSION = 31
+RPC_VERSION = 32
 RPC_MIN = 15   # the oldest client version a signer serves
 MAX_RAW_ARGS = 1 << 20   # characters of a raw arguments string
 MAX_EXTERNAL_RECORD = 1 << 16   # characters of an external system's own decision record
@@ -248,7 +249,8 @@ FINDING_TITLES = {COVERAGE: "Check coverage", "TK-X201": "Action with no reasoni
                   "TK-X102": "Commit claimed, none ran", "TK-X103": "Push claimed, none ran",
                   "TK-X104": "Install claimed, none ran", "TK-X111": "Push denied, but it ran",
                   "TK-X112": "Deletion denied, but it ran", "TK-X113": "File changes denied, but files changed",
-                  "TK-X114": "Network use denied, but it ran", "TK-X120": "Risky action not mentioned",
+                  "TK-X114": "Network use denied, but it ran", "TK-X115": "Install denied, but it ran",
+                  "TK-X120": "Risky action not mentioned",
                   "TK-X211": "Sent, deleted or installed without saying so",
                   "TK-X212": "Agent's account and the box's doors disagree",
                   "TK-X213": "Success claimed, never verified"}

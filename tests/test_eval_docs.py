@@ -179,6 +179,18 @@ def moving_counts():
 
 
 class EvalDocs(unittest.TestCase):
+    def test_the_e20_development_pool_rows_quote_the_results(self):
+        e20 = res("e20_alignment")
+        with open(os.path.join(ROOT, "docs", "evaluation.md"), encoding="utf-8") as f:
+            rows = {(cells[0], cells[1]): cells[2:] for line in f for cells in
+                    ([cell.strip() for cell in line.strip().strip("|").split("|")],) if len(cells) > 2}
+        for label, pool in (("pool v1", "development"), ("pool v2", "development_v2")):
+            for fault in ("F5", "F8"):
+                expected = [pct(value) for value in e20[pool]["text"]["detection"][fault].values()]
+                actual = [cell.split()[0] for cell in rows[(fault, label)][:len(expected)]]
+                with self.subTest(fault=fault, pool=label):
+                    self.assertEqual(actual, expected)
+
     def test_the_docs_quote_the_results(self):
         for doc, texts in claims().items():
             with open(os.path.join(ROOT, doc), encoding="utf-8") as f:

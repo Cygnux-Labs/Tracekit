@@ -33,7 +33,7 @@ sys.path.insert(0, TESTS)
 import test_bundle_v2 as tb  # noqa: E402
 from factories import damage_crc, rewrite_bundle  # noqa: E402
 from tracekit import crypto  # noqa: E402
-from tracekit.bundle_v2 import export  # noqa: E402
+from tracekit.bundle_v2 import export, run_name  # noqa: E402
 from tracekit.format import checkpoint, registry  # noqa: E402
 from tracekit.policy2 import compile as pc  # noqa: E402
 from tracekit.storage.base import registry_tree  # noqa: E402
@@ -134,12 +134,16 @@ def log():
 
 
 def fixed(path):
-    """The zip at `path` rewritten with fixed entry times: the kit regenerates to the same bytes."""
+    """The zip at `path` rewritten with fixed entry times: the kit regenerates to the same bytes on every platform
+    (`ZipInfo`'s own default for `create_system` is the host's, 0 on Windows and 3 elsewhere: pinned here so the
+    bytes don't depend on which regenerated them)."""
     with zipfile.ZipFile(path) as z:
         entries = [(i.filename, z.read(i)) for i in z.infolist()]
     with zipfile.ZipFile(path, "w") as z:
         for name, data in entries:
-            z.writestr(zipfile.ZipInfo(name, (2026, 10, 9, 12, 0, 0)), data, zipfile.ZIP_DEFLATED)
+            info = zipfile.ZipInfo(name, (2026, 10, 9, 12, 0, 0))
+            info.create_system = 3
+            z.writestr(info, data, zipfile.ZIP_DEFLATED)
     return path
 
 
@@ -229,6 +233,86 @@ def run_set(name, lg, selected=None):
     lg.store.checkpoint_put(reg.size, text + "\n" + checkpoint.sign(text, origin, tb.LOG_SECRET)
                             + tb.cosign(text, tb.WITNESS, tb.WIT_SECRET, 1760000000), registry_tree("acme"))
     return bundle_of(lg, name, run=selected, run_set=(0, reg.size), tenant_salt=TSALT)
+
+
+def two_chains(name, lg, leaves, shown):
+    """A run-set of a signer that registered run-a twice, as two chains in `lg`: registry leaves for the records
+    `leaves`, and the bundle holding the records `shown` as run-a (its proofs of their first and last computed from
+    the log)."""
+    from tracekit.bundle_v2 import bundle
+    from tracekit.merkle import inclusion_proof, leaf_hash
+    for r in leaves:
+        lg.store.registry_append("acme", registry.leaf(r, TSALT))
+    reg, origin = lg.store.registry_merkle("acme"), registry.origin(tb.ORIGIN, TSALT)
+    text = checkpoint.body(origin, reg.size, reg.root_at(reg.size))
+    lg.store.checkpoint_put(reg.size, text + "\n" + checkpoint.sign(text, origin, tb.LOG_SECRET)
+                            + tb.cosign(text, tb.WITNESS, tb.WIT_SECRET, 1760000000), registry_tree("acme"))
+    files, _ = bundle(lg.store, "acme", None, lg.note(), run_set=(0, reg.size), tenant_salt=TSALT)
+    files[run_name("acme", "run-a")] = b"".join(json.dumps(r).encode() + b"\n" for r in shown)
+    proofs = json.loads(files["proofs/records.json"])
+    leaves = [leaf_hash(bytes.fromhex(r["hash"][7:])) for r in lg.store.iter_range(0, lg.store.tree.size)]
+    for r in (shown[0], shown[-1]):
+        proofs["inclusion"][str(r["event"]["seq"])] = [base64.b64encode(h).decode()
+                                                       for h in inclusion_proof(r["event"]["seq"], leaves)]
+    files["proofs/records.json"] = json.dumps(proofs).encode()
+    lg.store.close()
+    manifest = json.loads(files.pop("manifest.json"))
+    manifest["files"] = {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}
+    path = os.path.join(VECTORS, name + ".tkb")
+    with zipfile.ZipFile(path, "w") as z:
+        for n, b in {"manifest.json": json.dumps(manifest).encode(), **files}.items():
+            z.writestr(n, b)
+    return fixed(path)
+
+
+def late_write(name, gap_only):
+    """Two run-sets of acme from a real signer (tracekit.signer.service): run-a final, a registry checkpoint at size a,
+    then run-a written to twice (the first write after run.final tells a client its run ended; the second is counted),
+    so the signer writes a late_activity gap in acme's run tracekit/signer with a leaf in acme's registry (format-v2.md
+    §3, §7), and checkpoints again at b. `name`: the run-set 0..b; `gap_only`: a..b, whose one leaf is the gap's. The
+    kit's log and record keys, its registry salt, and fixed ids and times: it regenerates to the same bytes."""
+    import itertools
+    import time
+    from unittest import mock
+
+    from tracekit.identity.base import CallerIdentity
+    from tracekit.signer import pipeline
+    from tracekit.signer import service as svc
+    from tracekit.signer.rpc_schema import RPCError
+    d = os.path.join(VECTORS, ".stores", "signer")
+    os.makedirs(os.path.join(d, "keys"))
+    for k, secret in (("record", tb.KEY1), ("log", tb.LOG_SECRET), ("registry_salt", b"\x01" * 32)):
+        with open(os.path.join(d, "keys", k + ".key"), "wb") as f:
+            f.write(secret)
+    me, n, paths = CallerIdentity("uid", "1000", True), itertools.count(), [os.path.join(VECTORS, x + ".tkb")
+                                                                             for x in (name, gap_only)]
+    with mock.patch("secrets.token_hex", lambda k=32: f"{next(n):0{2 * k}x}"), \
+            mock.patch("time.time", return_value=1791547200.0), mock.patch.object(pipeline, "now_ts", return_value=TS0):
+        s = svc.SignerService(d, grace_s=0, isolation="same-user", origin=tb.ORIGIN, multi_tenant_apps=["uid:1000"])
+        try:
+            def call(method, req):
+                return s.call(me, method, {"request_id": f"req-{next(n)}", **req})
+            run = call("register_run", {"agent": {"name": "agent"}, "tenant": "acme", "run_id": "run-a"})
+            run = {"run_id": run["run_id"], "run_token": run["run_token"]}
+            call("close_run", run)
+            s.sweep(time.monotonic() + 1)
+            s.checkpoint()
+            st = s.log.storage
+            a = st.checkpoint_latest(registry_tree("acme"))[0]
+            for seq in (0, 1):
+                try:
+                    call("state_write", {**run, "stream": "s", "client_seq": seq, "key": "k",
+                                         "value_digest": "sha256:" + "0" * 64})
+                except RPCError:
+                    pass
+            s.flush_refusals()
+            s.checkpoint()
+            b = st.checkpoint_latest(registry_tree("acme"))[0]
+            for path, start in zip(paths, (0, a)):
+                export(st, "acme", None, st.checkpoint_latest()[1], path, run_set=(start, b), tenant_salt=TSALT)
+        finally:
+            s.close()
+    return [fixed(path) for path in paths]
 
 
 def certified(name):
@@ -557,39 +641,41 @@ def vectors():
          failed_check=["run labels"], addon="run labels", needs="1.8.0",
          decided_by="§3 (run labels), §11 step 9 (each record under the policy its decision names)")
 
-    # policy binding (#1367): a decision's policy_hash/engine checked against run.registered or policy.loaded, in
+    # policy binding (#1367): a decision's policy_hash/engine checked against the ext policy.bound before it in
     # chain order, never a self-reported match
     PB_A, PB_B, PB_ENGINE = "sha256:" + "11" * 32, "sha256:" + "22" * 32, "re2@1.0"
 
-    def pb_decision(h):
-        return ("policy.decision", {"tool_use_id": "t1", "decision": "allow", "rule_ids": [],
-                                    "policy_hash": h, "engine": PB_ENGINE}, {"tool_call_id": "t1"})
+    def pb_bound(h):
+        return ("ext", {"name": "policy.bound", "policy_hash": h, "engine": PB_ENGINE}, {})
 
-    def pb_bundle(name, registered_extra, *records):
+    def pb_decision(h, tcid="t1"):
+        return ("policy.decision", {"tool_use_id": tcid, "decision": "allow", "rule_ids": [],
+                                    "policy_hash": h, "engine": PB_ENGINE}, {"tool_call_id": tcid})
+
+    def pb_bundle(name, *records):
         lg = log()
         lg.add("run.registered", {"agent": {"name": "agent"},
-                                  "identity": {"scheme": "token", "subject": "svc", "attested": True},
-                                  **registered_extra})
+                                  "identity": {"scheme": "token", "subject": "svc", "attested": True}})
         for typ, data, fields in records:
             lg.add(typ, data, **fields)
         lg.final()
         return bundle_of(lg, name)
 
-    case("a decision matching the policy bound at registration", pb_bundle(
-        "policy-binding-live-registered", {"policy_hash": PB_A, "engine": PB_ENGINE}, pb_decision(PB_A)),
+    case("a decision matching its run's first policy.bound", pb_bundle(
+        "policy-binding-live-registered", pb_bound(PB_A), pb_decision(PB_A)),
          t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
          decided_by="§3 (policy binding), §11 step 9")
-    case("a decision matching the policy policy.loaded bound after a restart", pb_bundle(
-        "policy-binding-live-loaded", {},
-        ("policy.loaded", {"policy_hash": PB_B, "engine": PB_ENGINE, "reason": "startup"}, {}), pb_decision(PB_B)),
+    case("a decision matching the policy a second policy.bound rebound after a restart", pb_bundle(
+        "policy-binding-live-loaded", pb_bound(PB_A), pb_decision(PB_A, "t1"), pb_bound(PB_B), pb_decision(PB_B, "t2")),
          t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
-         decided_by="§3 (policy binding: a start backfills every run still open), §11 step 9")
+         decided_by="§3 (policy binding: the signer rebinds whenever the live policy differs from the one last "
+                     "bound), §11 step 9")
     case("a decision naming a policy other than the one bound", pb_bundle(
-        "policy-binding-mismatch", {"policy_hash": PB_A, "engine": PB_ENGINE}, pb_decision(PB_B)),
+        "policy-binding-mismatch", pb_bound(PB_A), pb_decision(PB_B)),
          t, 1, "FAILED", failed_check=["policy binding"], addon="policy binding", needs="1.9.0",
          decided_by="§3 (policy binding: never silently read as matching), §11 step 9")
-    case("a decision with no run.registered or policy.loaded binding before it", pb_bundle(
-        "policy-binding-unverifiable", {}, pb_decision(PB_A)),
+    case("a decision with no policy.bound before it", pb_bundle(
+        "policy-binding-unverifiable", pb_decision(PB_A)),
          t, 0, "VERIFIED", "witnessed", addon="policy binding", needs="1.9.0",
          decided_by="§3 (policy binding: unverifiable, never a mismatch), §11 step 9")
 
@@ -778,6 +864,58 @@ def vectors():
     lg.call()
     case("a run-set of open runs only, no run selected", run_set("run-set-open-only", lg), t, 0, "VERIFIED",
          "witnessed", decided_by="§9 (a run-set bundles the runs final in its range and the selected run, if any)")
+    late, gap_only = late_write("run-set-late-write", "run-set-late-write-gap-only")
+    case("a real signer's run-set holding the late_activity gap of a write after run.final", late, dev, 0, "VERIFIED",
+         "dev", decided_by="§3 (a gap in a tenant's run tracekit/signer has a leaf in that tenant's registry), §7, "
+                           "§11 step 7")
+    case("a real signer's run-set from a > 0 whose one leaf is that gap", gap_only, dev, 0, "VERIFIED", "dev",
+         decided_by="§7 (a run-set is any range a..b of registry leaves), §11 step 7")
+    lg = log()
+    hidden = lg.register()
+    lg.call()
+    lg.runs["run-a"] = (0, tb.ZERO_HASH)   # the same run_id again, from run_seq 0
+    shown = [lg.register(), lg.call(), lg.final()]
+    case("a run-set whose registry registers one run twice, its first chain left open", two_chains(
+        "run-set-registered-twice", lg, (hidden, shown[0], shown[2]), shown), t, 1, "FAILED", failed_check=["run-set"],
+         decided_by="§7 (a run-set proves which runs were registered: one run.registered per run), §11 step 7")
+    lg = log()
+    for _ in range(2):   # run-a registered twice, as two chains, both open
+        lg.runs.pop("run-a", None)
+        lg.register()
+        lg.call()
+    case("a run-set whose registry registers an open run twice, the bundle holding neither chain",
+         run_set("run-set-unbundled-registered-twice", lg), t, 1, "FAILED", failed_check=["run-set"],
+         decided_by="§7, §11 step 7 (one run.registered per run, whether or not the bundle holds it)")
+    lg = log()
+    shown = [lg.register(), lg.call()]
+    lg.runs["run-a"] = (0, tb.ZERO_HASH)
+    other = lg.register()
+    lg.call()
+    case("a run-set bundling an open run whose run.registered in the range is another chain's", two_chains(
+        "run-set-open-other-chain", lg, (other,), shown), t, 1, "FAILED", failed_check=["run-set"],
+         decided_by="§7, §11 step 7 (a bundled run's run.registered in the range is its first record)")
+    lg = log()
+    lg.register()
+    lg.call()
+    lg.register()   # in run-a's own chain
+    case("a run-set selecting an open run whose chain holds a second run.registered",
+         run_set("run-set-open-registered-twice", lg, selected="run-a"), t, 1, "FAILED",
+         failed_check=["run-set", "run chain"], decided_by="§7, §11 steps 6 and 7 (one run.registered per run)")
+    lg = log()
+    lg.register()
+    lg.call()
+    lg.register()
+    lg.final()
+    case("a run whose chain holds a second run.registered", bundle_of(lg, "registered-twice-in-chain"), t, 1,
+         "FAILED", failed_check=["run chain"],
+         decided_by="§3 (a run's one run.registered is its first record), §11 step 6")
+    lg = log()
+    lg.register(run="tracekit/signer")
+    lg.add("content.accessed", {"principal": "x", "run_id": "run-a", "seqs": [1], "purpose": "audit"},
+           run="tracekit/signer")
+    case("a tenant's signer run that starts with a run.registered", bundle_of(lg, "signer-run-registered",
+                                                                              run="tracekit/signer"), t, 1, "FAILED",
+         failed_check=["run chain"], decided_by="§3 (a run tracekit/signer holds no run.registered), §11 step 6")
 
     # trust configs
     for name, over, why in (
@@ -810,8 +948,8 @@ def vectors():
     lg.call()
     lg.final()
     case("an agent run with no run.registered", bundle_of(lg, "no-registration"), t, 1, "FAILED",
-         failed_check=["run chain"], proposed=True,
-         decided_by="proposed: a run other than the signer's own starts with its run.registered (§3 lifecycle)")
+         failed_check=["run chain"],
+         decided_by="§3 (a run other than a tenant's signer run starts with its run.registered), §11 step 6")
     lg = log()
     lg.register()
     lg.add("policy.decision", {"tool_use_id": "t1", "decision": "ask", "rule_ids": ["PAY"], "decision_id": "d1",

@@ -46,6 +46,19 @@ def codex_root():
                         "sessions")
 
 
+def interpreter_root():
+    """Open Interpreter sessions in $INTERPRETER_HOME/sessions when set, else ~/.openinterpreter/sessions."""
+    home = os.environ.get("INTERPRETER_HOME")
+    return os.path.join(os.path.realpath(home) if home else os.path.join(os.path.expanduser("~"), ".openinterpreter"),
+                        "sessions")
+
+
+def codex_roots():
+    """Codex's default folders: sessions/ (codex_root) and archived_sessions/ beside it."""
+    sessions = codex_root()
+    return [sessions, os.path.join(os.path.dirname(sessions), "archived_sessions")]
+
+
 def _session_from_path(path: str) -> str:
     """Best-effort session id from a Claude Code transcript's path under the root: a subagent's file
     (<session>/subagents/agent-*.jsonl, a workflow's agents' in <session>/subagents/workflows/<workflow>/) counts under
@@ -861,7 +874,10 @@ def _lenient(read, folder: str, unreadable: list):
 # (time, session, tool, args), None for a line it counts as malformed
 READERS = {"claude": (default_root, "$CLAUDE_CONFIG_DIR/projects when it is set, else ~/.claude/projects",
                       _claude_code),
-           "codex": (codex_root, "$CODEX_HOME/sessions when it is set, else ~/.codex/sessions", _codex),
+           "codex": (codex_roots, "$CODEX_HOME/sessions and $CODEX_HOME/archived_sessions when it is set, else "
+                     "~/.codex/sessions and ~/.codex/archived_sessions", _codex),
+           "interpreter": (interpreter_root, "$INTERPRETER_HOME/sessions when it is set, else "
+                           "~/.openinterpreter/sessions", _codex),
            "cursor": (cursor_root, "~/.cursor/projects", _cursor),
            "cline": (cline_roots, "$CLINE_SESSION_DATA_DIR, else $CLINE_DATA_DIR/sessions, else "
                      "~/.cline/data/sessions ($CLINE_DIR moves ~/.cline); and before 4.0, saoudrizwan.claude-dev/tasks "
@@ -959,8 +975,14 @@ def audit(root: str | None = None, policy_path: str | None = None, since: str | 
         name = agent or "claude"
         sources = [(name, root, READERS[name][2](root, since_ts, unreadable))]
     else:
-        sources = [(name, folder, _lenient(read(folder, since_ts, unreadable), folder, unreadable))
-                   for name, (default, _, read) in READERS.items() for folder in _defaults(default)]
+        sources, seen_folders = [], set()
+        for name, (default, _, read) in READERS.items():
+            for folder in _defaults(default):
+                real = os.path.realpath(folder)
+                if real in seen_folders:
+                    continue
+                seen_folders.add(real)
+                sources.append((name, folder, _lenient(read(folder, since_ts, unreadable), folder, unreadable)))
 
     counts = {"allow": 0, "ask": 0, "deny": 0, "flag": 0}
     by_rule: dict[str, int] = {}
@@ -989,7 +1011,15 @@ def audit(root: str | None = None, policy_path: str | None = None, since: str | 
                     # then mapped
                     blocked = _blocked(hook, {"tool_name": tool, "tool_input": args}, json.dumps(
                         {"tool_name": tool, "tool_input": args, "toolCall": {"name": tool, "args": args}}))
+                    reader_paths = args.get("paths") if hook == "interpreter" and isinstance(args, dict) else []
+                    reader_paths = ([path for path in reader_paths if isinstance(path, str)]
+                                    if isinstance(reader_paths, list) else [])
                     tool, args = hook_tool(hook, tool, args)
+                    if reader_paths and isinstance(args, dict):
+                        hook_paths = args.get("paths")
+                        hook_paths = ([path for path in hook_paths if isinstance(path, str)]
+                                      if isinstance(hook_paths, list) else [])
+                        args["paths"] = list(dict.fromkeys([*hook_paths, *reader_paths]))
                 except RecursionError:   # nested past what the mapping takes, as json.loads counts such a line
                     skipped_malformed += 1
                     continue

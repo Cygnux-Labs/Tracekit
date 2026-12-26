@@ -95,7 +95,7 @@
   "kit/vectors/ai-approver-lessons.tkb": "5158577002a4e8e1ecd544dea94df3ad1f82a27e0be6b178751aa7f47b22f759",
   "kit/vectors/ai-approver-switched.tkb": "5bb51f5ca28c1cc8d33539555dd6d1bf784748937a8bbf8fbefb6d067ef4a023",
   "kit/vectors/an-inclusion-proof-node-in-non-canonical-base64.tkb": "932fd32cc5fdb9235b0ca83ac4275b03c1193c830931d3658e71711ada79ce49",
-  "kit/vectors/approval-decision.tkb": "605df592bf58b063ea89f2820c1c89e70fedf6e9f080804eb11dca9320e52212",
+  "kit/vectors/approval-decision.tkb": "ad1b7e2e6c842d7dd5685f313f38fa29b91e34dabbbbb4136ed845111c47fc9c",
   "kit/vectors/approval-harness-odd.tkb": "b83ee11113949502f708a8042756da60ec9b0b387f0e14ffc0ecedbe73a29abd",
   "kit/vectors/approval-harness.tkb": "e86ca5807676b2450204d745f537e9eda428f064ff37a3f106c9c34e8e3e0152",
   "kit/vectors/certified-key.tkb": "76c543c7d7cb77357974a451df22802683b29ecd6ab9dbabe6fa8faaa2625858",
@@ -114,6 +114,11 @@
   "kit/vectors/open-tamper-after.tkb": "3f04daad25e340141003dec1c5f659267c059e20ad2bf636663699c51e9428dc",
   "kit/vectors/open-tamper-before.tkb": "1f7866ca6dafdc640ee99df302a4082c3df9dd8992226c6930c823cb1914cff1",
   "kit/vectors/operator-witness.tkb": "7e2b63e120f9bcab3ca3a67298570d44a6458911db52b5b4ac24a69b716dcd73",
+  "kit/vectors/policy-binding-live-loaded.tkb": "1e9dcf19187ff1510967b533927a3776555449c9fea88aac371b6cf94439b281",
+  "kit/vectors/policy-binding-live-registered.tkb": "80e0bcc78f45429787018f58be570c57bb2bee2b56e638c6fcb88c42b5d86741",
+  "kit/vectors/policy-binding-mismatch.tkb": "0e9d6c9a6c652a35fce8619a0af20888091a00d9fec378f5e9fbfcb69d2c4baa",
+  "kit/vectors/policy-binding-unverifiable.tkb": "483d1be9d7fbbc155876e516a747ea505b8352195937fbabb4116ccc42cafdbb",
+  "kit/vectors/registered-twice-in-chain.tkb": "48566ba88296d5e4ee0d7299d2285a26d4d36e10f23ec77c0613de948c8330c5",
   "kit/vectors/retire-self-signed.tkb": "c33f9ed5549c282c2f5fddb0ac8177497e44b4621890371a1f1e735a77db89f5",
   "kit/vectors/review-outside-findings-run.tkb": "ce516ebc20da616e35560775bbf86a1cac8ef16cad20e82e67b8ae3d553a2d8e",
   "kit/vectors/rotated.tkb": "d2c0a1877a943d67206f753e1cfd0f33e4698699602450681df002ae88a37a7c",
@@ -139,32 +144,35 @@
   "kit/vectors/run-label-writer-cleared.tkb": "94d7b8c9e1613113cfcaed10efff8d52eb8dd3c36a60ec8c3e0865ba34317262",
   "kit/vectors/run-label.tkb": "b7ec4eea11d8522f58d17b14fb1ebe253f4dbc242911c9d0cf7107adf6a76536",
   "kit/vectors/run-seq-written-0.tkb": "85a6cacbf2346cc88fb4154e20a1d6dbc5fd171f01f559b9550d73d3bb5eba9f",
+  "kit/vectors/run-set-late-write-gap-only.tkb": "32243a68bdfd79dc9b80a79e3762de2392ad3b081c00cd12a30eca9a72a3e73c",
+  "kit/vectors/run-set-late-write.tkb": "8b9b5609f05e6e80d285aad6093c9a8d5e88a5c40c4022270923db6b1dfe2efd",
   "kit/vectors/run-set-open-only.tkb": "e61809464ed089a0f749735c5fd7db4343e28ccf9f5652b1695b6a30f8a0e6ad",
+  "kit/vectors/run-set-open-other-chain.tkb": "d8a2b61a814a628975ef72f6248c0ef8b7b695d89d4baca4f268f9e9493fd076",
+  "kit/vectors/run-set-open-registered-twice.tkb": "081f75ec32af5657c9669bba7f94f989ba3585dce4379471573cae778e8910eb",
+  "kit/vectors/run-set-registered-twice.tkb": "924e0eed39ce19d252a8603458b1168acc24acb6773a5e4a97fc5f1d181d840c",
+  "kit/vectors/run-set-unbundled-registered-twice.tkb": "4dbdb8cb783ccaeebc47e073e33bee20957a41a8e1f0660c69d363155ec06912",
   "kit/vectors/run-writer.tkb": "cc8db9af4a77e04393f6b41bc5871176146aee1a3382f254d1ec28f00826e692",
   "kit/vectors/signature-s-plus-l.tkb": "9be85507ea5c6b888dee292c426eda0509a3d519b0be3d84e976918265ac7464",
+  "kit/vectors/signer-run-registered.tkb": "e01b37fec87954caf83d9ee9b20dee63930329b40bbb305da45b6d96b43786ba",
   "kit/vectors/signer-run.tkb": "57f724ec696e3fc69b8d398e4c291236ccb374e8f1b723bab827aecedc4d402c",
   "kit/vectors/spool-odd.tkb": "6362dd29e6426b256c4cc21f4c894237bf80235584dc428e15af97a838c6cd9c",
   "kit/vectors/spool.tkb": "56c2e15e0b42d615fd344943695b420abf5ef1fbcfad8f6016b3efe1a0ad0995",
   "kit/vectors/tree-size-written-4-0.tkb": "3d9b4d9b331642d691a7738b4fbff6a059ecb78c00aa1d7fdc27f73825765595",
-  "kit/vectors/trust-dev.json": "444d7d3092218f1a421ff58162cf72e1dff3bd72a511d4bd02748e7e82502b66",
-  "kit/vectors/trust-empty-lists.json": "2ac85a66488da7cbc2c9b69570a632964c2ab295353badc39752d23707b6fcaa",
-  "kit/vectors/trust-extra-alg.json": "763c87a01b841f4aa710c3a7f00ff6335669b303fc91a31cdf427af4943fbf18",
-  "kit/vectors/trust-issuer.json": "85f21c05ee39114c3ff342d93014e5629869de1fbfb3e4cd25cae5156ec29145",
-  "kit/vectors/trust-other-alg.json": "d24aadaee508480b7c2f258bbae19b4839ebaa9f680fcbccd4cb07673b8ad244",
-  "kit/vectors/trust-policy.json": "5e0b92af019a05334652046951780548b47ec95b08aeafebf6f80dc474146eb6",
-  "kit/vectors/trust-two-logs.json": "830edf08998c5e9844de6f799ef3c26f4180d2c239567a462d39bef14791c93e",
-  "kit/vectors/trust.json": "b0c81d58854284eaca0e2cec37846b53fd0beecb37f541ef2176566a7f1302de",
+  "kit/vectors/trust-dev.json": "6cfeccde6515e2ef40de036fe94527753bf6f62de9fda93d2050c346e932ab2d",
+  "kit/vectors/trust-empty-lists.json": "00140fb09505304eb041f1409245dbbd9e9d64c2ba94d0838f852c3b010ef569",
+  "kit/vectors/trust-extra-alg.json": "1ea16606ce61ece1108264929394b5156250948c64fbf715f241750f022f6f38",
+  "kit/vectors/trust-issuer.json": "bf9da8c8373f8202f295f19c8032d86b559052d2768accd19b4f585d9350d8f5",
+  "kit/vectors/trust-other-alg.json": "d52714f858d77076ec0e45e6569fedc27470fc69a8e01f2c801881683c44d02d",
+  "kit/vectors/trust-policy.json": "e219bb3140c4156a9f315169b73643446de0224d759dac92d5c4a4e84670e1e1",
+  "kit/vectors/trust-two-logs.json": "d3830f9636505a4cbade1cb2df1fef4235e190c50edf65324fb1aa912123e137",
+  "kit/vectors/trust.json": "375addc2c0653270b58e427f410f1f9f5d75d048b8b77dcc89d06dd0211be606",
   "kit/vectors/v-float.tkb": "85a7dc87f46994a42c41510e438d2ff72f34ab723a6a6e12ea0a841d466943bd",
   "kit/vectors/workspace-effect-odd.tkb": "967d09d9d62d2b4814713a04d78b8728f348c4580d4e46d92d9b0f2e6232295b",
   "kit/vectors/workspace-effect.tkb": "eddbc0b3c19686e349f8212e5dc497257f02e04a36e8d3d3ff3b71dc9aef40ed",
   "kit/vectors/zip-bad-crc.tkb": "f54257173c5fb5a720b7e7184cca1eec06601f6590a5c8015927af0603ba3c3b",
   "kit/vectors/zip-entry-gap.tkb": "7b9e8ed95e15f0fba07cc16c9c9b6c3c8bd3b094d975cce72b7a40e1dbdb8c83",
   "kit/vectors/zip-eocd-wrong-count.tkb": "df3d0aa51f378d18f32f5e04f77ad178f214b7d9d3f5acb86eb726c9e255e40e",
-  "kit/vectors/zip-local-header-mismatch.tkb": "0728d0a5636c3b65217eca0bfb07d31eb00a212d81a82322b9c0ab099c9c8dde",
-  "kit/vectors/policy-binding-live-loaded.tkb": "a2ae10b9324ed187ac2d6db33e6f7b9a121a1995e2604e3c5683efb72f3e8ffc",
-  "kit/vectors/policy-binding-live-registered.tkb": "703bd5db799e480d4b595a5aae61d61d7e20e9a41ae056cb1b5c9721695f1867",
-  "kit/vectors/policy-binding-mismatch.tkb": "9505e2c28ed2d528ae56686fb15784d854ffd7057ffccbcb2a7d4f54b90c02ff",
-  "kit/vectors/policy-binding-unverifiable.tkb": "e49cc04f3a93956de9f61e047f1ac7722f686e69d52f3a0ec8149e98c3fb89bf"
+  "kit/vectors/zip-local-header-mismatch.tkb": "0728d0a5636c3b65217eca0bfb07d31eb00a212d81a82322b9c0ab099c9c8dde"
  },
  "cases": [
   {
@@ -1497,6 +1505,56 @@
    "needs": "1.8.0"
   },
   {
+   "name": "a decision matching its run's first policy.bound",
+   "input": "kit/vectors/policy-binding-live-registered.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision matching the policy a second policy.bound rebound after a restart",
+   "input": "kit/vectors/policy-binding-live-loaded.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding: the signer rebinds whenever the live policy differs from the one last bound), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision naming a policy other than the one bound",
+   "input": "kit/vectors/policy-binding-mismatch.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "policy binding"
+   ],
+   "decided_by": "§3 (policy binding: never silently read as matching), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
+   "name": "a decision with no policy.bound before it",
+   "input": "kit/vectors/policy-binding-unverifiable.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "witnessed",
+   "failed_check": null,
+   "decided_by": "§3 (policy binding: unverifiable, never a mismatch), §11 step 9",
+   "addon": "policy binding",
+   "needs": "1.9.0"
+  },
+  {
    "name": "an agent's approval",
    "input": "kit/vectors/agent-approval.tkb",
    "trust": "kit/vectors/trust.json",
@@ -1820,6 +1878,99 @@
    "decided_by": "§9 (a run-set bundles the runs final in its range and the selected run, if any)"
   },
   {
+   "name": "a real signer's run-set holding the late_activity gap of a write after run.final",
+   "input": "kit/vectors/run-set-late-write.tkb",
+   "trust": "kit/vectors/trust-dev.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "dev",
+   "failed_check": null,
+   "decided_by": "§3 (a gap in a tenant's run tracekit/signer has a leaf in that tenant's registry), §7, §11 step 7"
+  },
+  {
+   "name": "a real signer's run-set from a > 0 whose one leaf is that gap",
+   "input": "kit/vectors/run-set-late-write-gap-only.tkb",
+   "trust": "kit/vectors/trust-dev.json",
+   "exit": 0,
+   "verdict": "VERIFIED",
+   "level": "dev",
+   "failed_check": null,
+   "decided_by": "§7 (a run-set is any range a..b of registry leaves), §11 step 7"
+  },
+  {
+   "name": "a run-set whose registry registers one run twice, its first chain left open",
+   "input": "kit/vectors/run-set-registered-twice.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run-set"
+   ],
+   "decided_by": "§7 (a run-set proves which runs were registered: one run.registered per run), §11 step 7"
+  },
+  {
+   "name": "a run-set whose registry registers an open run twice, the bundle holding neither chain",
+   "input": "kit/vectors/run-set-unbundled-registered-twice.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run-set"
+   ],
+   "decided_by": "§7, §11 step 7 (one run.registered per run, whether or not the bundle holds it)"
+  },
+  {
+   "name": "a run-set bundling an open run whose run.registered in the range is another chain's",
+   "input": "kit/vectors/run-set-open-other-chain.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run-set"
+   ],
+   "decided_by": "§7, §11 step 7 (a bundled run's run.registered in the range is its first record)"
+  },
+  {
+   "name": "a run-set selecting an open run whose chain holds a second run.registered",
+   "input": "kit/vectors/run-set-open-registered-twice.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run-set",
+    "run chain"
+   ],
+   "decided_by": "§7, §11 steps 6 and 7 (one run.registered per run)"
+  },
+  {
+   "name": "a run whose chain holds a second run.registered",
+   "input": "kit/vectors/registered-twice-in-chain.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run chain"
+   ],
+   "decided_by": "§3 (a run's one run.registered is its first record), §11 step 6"
+  },
+  {
+   "name": "a tenant's signer run that starts with a run.registered",
+   "input": "kit/vectors/signer-run-registered.tkb",
+   "trust": "kit/vectors/trust.json",
+   "exit": 1,
+   "verdict": "FAILED",
+   "level": null,
+   "failed_check": [
+    "run chain"
+   ],
+   "decided_by": "§3 (a run tracekit/signer holds no run.registered), §11 step 6"
+  },
+  {
    "name": "a trust config: empty-lists",
    "input": "kit/vectors/every-type.tkb",
    "trust": "kit/vectors/trust-empty-lists.json",
@@ -1942,8 +2093,7 @@
    "failed_check": [
     "run chain"
    ],
-   "decided_by": "proposed: a run other than the signer's own starts with its run.registered (§3 lifecycle)",
-   "proposed": true
+   "decided_by": "§3 (a run other than a tenant's signer run starts with its run.registered), §11 step 6"
   },
   {
    "name": "a consume names the decision it ran under",
@@ -2002,56 +2152,6 @@
     "bundle readable"
    ],
    "decided_by": "§9 (zip layout and limits), §11 step 2"
-  },
-  {
-   "name": "a decision matching the policy bound at registration",
-   "input": "kit/vectors/policy-binding-live-registered.tkb",
-   "trust": "kit/vectors/trust.json",
-   "exit": 0,
-   "verdict": "VERIFIED",
-   "level": "witnessed",
-   "failed_check": null,
-   "decided_by": "§3 (policy binding), §11 step 9",
-   "addon": "policy binding",
-   "needs": "1.9.0"
-  },
-  {
-   "name": "a decision matching the policy policy.loaded bound after a restart",
-   "input": "kit/vectors/policy-binding-live-loaded.tkb",
-   "trust": "kit/vectors/trust.json",
-   "exit": 0,
-   "verdict": "VERIFIED",
-   "level": "witnessed",
-   "failed_check": null,
-   "decided_by": "§3 (policy binding: a start backfills every run still open), §11 step 9",
-   "addon": "policy binding",
-   "needs": "1.9.0"
-  },
-  {
-   "name": "a decision naming a policy other than the one bound",
-   "input": "kit/vectors/policy-binding-mismatch.tkb",
-   "trust": "kit/vectors/trust.json",
-   "exit": 1,
-   "verdict": "FAILED",
-   "level": null,
-   "failed_check": [
-    "policy binding"
-   ],
-   "decided_by": "§3 (policy binding: never silently read as matching), §11 step 9",
-   "addon": "policy binding",
-   "needs": "1.9.0"
-  },
-  {
-   "name": "a decision with no run.registered or policy.loaded binding before it",
-   "input": "kit/vectors/policy-binding-unverifiable.tkb",
-   "trust": "kit/vectors/trust.json",
-   "exit": 0,
-   "verdict": "VERIFIED",
-   "level": "witnessed",
-   "failed_check": null,
-   "decided_by": "§3 (policy binding: unverifiable, never a mismatch), §11 step 9",
-   "addon": "policy binding",
-   "needs": "1.9.0"
   }
  ],
  "primitives": [

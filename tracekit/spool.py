@@ -225,7 +225,8 @@ class Spool:
         s.update(key=step(bytes.fromhex(s["key"])).hex(), n=s["n"] + 1, unused=s["unused"] + (used == 0 and counted),
                  lines=lines + 1, bytes=size + len(data), tids=dict(list(tids.items())[-TIDS:]))
         self._write(s)
-        fd = os.open(self.lines_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        fd = os.open(self.lines_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+                     0o600)   # (Windows has no O_NOFOLLOW)
         with os.fdopen(fd, "ab") as f:
             f.write(data)
         return line
@@ -294,7 +295,7 @@ class Spool:
         keep = [x for x in self.read() if x["i"] not in gone]
         body = b"".join((json.dumps(x, separators=(",", ":"), ensure_ascii=False) + "\n").encode() for x in keep)
         tmp = self.lines_path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(body)
         os.replace(tmp, self.lines_path)

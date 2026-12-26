@@ -100,7 +100,8 @@ its record hash is that of `"seq": 1`. It adds to v1:
 (`capture.gap`, `trace.tamper`) are written only with `source: signer`; the `kind`s are listed in the schema's
 `capture_gap` and `trace_tamper` definitions. A gap marked `tenant_level: true` (`witness_failed`, `witness_late`,
 `clock_skew`, `degraded_unanchored`, and rollback tamper records) concerns every tenant (§7). A run `tracekit/signer`
-(the signer's own, or a tenant's) holds only signer records and has no `run.registered`.
+(the signer's own, or a tenant's) holds only signer records and has no `run.registered`. Every other run's first record
+is its `run.registered`, and it holds no other.
 
 Lifecycle records: `run.registered` (agent, the caller identity, `signer_isolation` and `fail_modes` from the signer's
 own measurement and config, and with harness binding the `harness{name, exe, pid, start_time, attested}` process the
@@ -118,14 +119,11 @@ held_call_unresolved}` for it. Key records: `signer.epoch{keys:
 [{kid, alg, spki, cert?}], bridge?}` (`cert`: the key's issuance entry from a record-key issuer, [issuer.md](issuer.md))
 and `key.retire{kid, last_seq}`. The log's last record, if it is ever closed: `log.closed{final_seq}`.
 
-Policy binding (format 1.9, #1367): `run.registered` carries the `policy_hash`/`engine` live in the signer when the
-run registered, the same two fields `policy.decision` already carries. A run already open across a start gets
-`policy.loaded{policy_hash, engine, reason: startup}`, signer-authored into that run before the signer takes its
-first call: one signer holds one policy for every tenant, so every open run gets the identical binding, and there is
-no other load path yet to give `reason` a second value. A verifier walks a run's own chain in `run_seq` order,
-carrying forward whichever binding it last saw from `run.registered` or `policy.loaded`, and checks each
-`policy.decision` against it: matching is live and verified, differing is a binding mismatch, no binding seen yet is
-unverifiable for this one check and never read as a mismatch. Nothing outside the one run's own chain is needed.
+Policy binding (format 1.9, ext, #1367): at a run's first `policy.decision`, and again whenever the policy live at
+a decision differs from the one last bound, the signer writes an ext `policy.bound{policy_hash, engine}` into that
+run, in the same write as the decision, before it in the run's chain. `policy_hash`/`engine` are the same two fields
+`policy.decision` already carries. Because the ext slot (format 1.4) holds it, an older verifier still verifies the
+bundle and says it did not interpret the name; how a verifier from 1.9 reads it is §11 step 9.
 
 Provenance (format 1.1, [policy](policy-v2.md#provenance-untrusted-and-from-untrusted)): `input.observed{source,
 trust, output: {hash, size, redacted}, redaction, salt_id}` records content that entered the run through the
@@ -623,11 +621,12 @@ type u8 ‖ H(tenant_salt ‖ run_id) 32B ‖ record log_id 16B ‖ seq u64 big-
 | 2 | `run.final` |
 | 3 | `log.closed` |
 | 4 | `key.retire` |
-| 5 | `capture.gap` (tenant-level only) |
+| 5 | `capture.gap` (tenant-level, or in the tenant's run `tracekit/signer`) |
 | 6 | `trace.tamper` (tenant-level only) |
 
 `run.registered` and `run.final` get a leaf in their run's tenant's registry; `log.closed`, `key.retire` and
-tenant-level gaps get one in every tenant's registry. `tenant_salt = HMAC-SHA256(registry salt, tenant)`, `H` is
+tenant-level gaps get one in every tenant's registry, and a gap in a tenant's run `tracekit/signer` (§3) one in that
+tenant's. `tenant_salt = HMAC-SHA256(registry salt, tenant)`, `H` is
 SHA-256. The registry's checkpoint origin is `<record log origin>/registry/<first 32 hex of SHA-256("registry " ‖
 tenant_salt)>`, signed by the same log key, so the origin never carries the tenant's name. Worked example (registry
 salt = 32 zero bytes, tenant `acme`, log origin `tracekit.example.org/log/1`):
@@ -639,11 +638,13 @@ registry origin    tracekit.example.org/log/1/registry/62d28187e34b4d26bb63c6d6f
 ```
 
 A **run-set** is the range of registry leaves `a..b−1` between two registry checkpoints. It proves which runs of the
-tenant were registered and finalised in that window: a run deleted, a second `run.final`, or a withheld `key.retire`
-shows as a missing or extra leaf. A bundle with a run-set carries the tenant salt, so its holder can test guessed run
-ids against this tenant's leaves; other tenants' leaves stay opaque. In `registry/run-set.json` (§9), `from` and `to`
-are integer tokens: a number with a fraction or exponent (`4.0`, `4e0`), or any other type, makes the run-set
-INCOMPLETE.
+tenant were registered and finalised in that window: a run deleted, a second `run.registered` or `run.final`, or a
+withheld `key.retire` shows as a missing or extra leaf. A run registered before `a` has its `run.registered` leaf
+before the range, so a run-set from `a` > 0 can't check its registrations: the verifier warns, and a run-set from 0
+or `tracekit monitor` checks them. A bundle with a run-set carries the tenant salt, so its holder can test guessed
+run ids against this tenant's leaves; other tenants' leaves stay opaque. In `registry/run-set.json` (§9), `from`
+and `to` are integer tokens: a number with a fraction or exponent (`4.0`, `4e0`), or any other type,
+makes the run-set INCOMPLETE.
 
 ## 8. Anchors
 
@@ -746,7 +747,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted`, `policy.bound`: on a run, `{policy_hash, engine}`, the policy live at a decision (#1367); checked by `policy binding` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
@@ -922,15 +923,18 @@ line and verdict is in [verdicts](verdicts.md).
    a run's records under a second name would count twice). For each run, every record must: verify under the keys
    valid at its seq (§4); be a schema-valid `tracekit.event.v2` event of this `log_id`; have `run_seq` = its index,
    `run_prev_hash` = the previous record's `hash` (zeros first), the first record's tenant and run_id, a seq above the
-   previous record's; and follow no `run.final`. The run's first and last records must be included in the
-   checkpointed tree.
+   previous record's; and follow no `run.final`. A run's first record is its `run.registered` and it holds no other,
+   unless it is a run `tracekit/signer`, which holds none (§3; `run chain` fails otherwise). The run's first and last
+   records must be included in the checkpointed tree.
 7. **Run-set** (with `registry/run-set.json`). Open the registry notes at `a` and `b` with the pinned log key renamed
    to the registry origin of §7 and the pinned witnesses; each needs `witnesses_required` cosignatures, and caps the
    assurance level by the same rule as the checkpoint; check consistency `a → b` (no proof when `a` = 0); require
    `b > 0` and exactly `b − a`
    leaves, each included in the registry tree at `b`, each pointing to the record on its line of `registry/records.jsonl`
    (one line per leaf, in leaf order, and no other line) with that hash, seq, type, log_id and run hash, included in
-   the record tree. One `run.final` per run; every run final in the range present in
+   the record tree. One `run.registered` and one `run.final` per run (tenant and run_id) among all the range's
+   leaves, whether or not the bundle holds the run; a bundled run's `run.registered` in the range its first record;
+   every run final in the range present in
    the bundle from its `run.registered` (when in the range) to that `run.final`; every bundled run but one the target
    of a leaf; every bundled run of the tenant the range's run leaves name (the run-set line names it). Every
    `key.retire` leaf in the range must be among the key records. A `log.closed` in the range must be
@@ -981,6 +985,17 @@ line and verdict is in [verdicts](verdicts.md).
    Without one of its policies the run's labels are signer-asserted; each `policy_hash` a decision names that neither the bundle
    nor the trust config carries is a `label policies` warning, labels or none: a signer that left every label and the
    snapshot out would otherwise pass unseen.
+   **Policy binding** (format 1.9, #1367): an ext `policy.bound{policy_hash, engine}` record, signer-written at a run's
+   first `policy.decision` and again whenever the policy live at a decision differs from the one last bound, binds
+   every decision that follows it, in that run's own chain, to the policy actually live at that point. Walking the
+   chain in `run_seq` order, carrying forward whichever `policy.bound` was last seen: a decision whose `policy_hash`/
+   `engine` matches it counts toward `policy binding`, passing with that count; one that differs fails it (the
+   signer changed its policy or engine without recording it: a rollback to a policy the run already bound still
+   passes, since the signer writes a fresh `policy.bound` for it); a decision with no `policy.bound` seen yet in its
+   run counts toward `policy binding (unverifiable)` instead, a pass shown only with `--detail` (an ext name is not
+   critical), never read as a mismatch. Nothing outside the one run's own chain is needed. Not checked: a policy
+   change across a restart that happens before the run's next decision (nothing distinguishes it from any other
+   change), and decisions in a run whose first decision predates this check.
 10. **Ext** (records with an `ext` field or of type `ext`, §9). Each ext name the key and run records carry, in
     name order: the verifier's own check of it when it interprets it, else a `not interpreted` warning counting the
     records that carry it, for the first 20 such names; one more `not interpreted` warning counts the others. `amended` (1.4.0): `gateway amendments`, passing with `gateway amended n request(s) to show

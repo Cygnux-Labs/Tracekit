@@ -23,7 +23,7 @@
 # the coding pack flags an MCP call: the server parts' rules for them hold only the harmful forms.
 extends: [coding.yaml, browser.yaml, server-data.yaml, server-net.yaml, server-cloud.yaml, server-comms.yaml,
           server-core.yaml]
-version: '2026.11-dev-15'
+version: '2026.11-dev-16'
 description: dev default (the server pack's rules, unmapped tools flagged, uploads to cloud storage held, a demo deny and a demo ask)
 unknown_tools: flag
 # a call over 64 KiB, which the policy doesn't read, waits for a person (TK-OVERSIZE as an ask) where the server pack's
@@ -176,6 +176,22 @@ ask:
     reason: a push to the default branch or of tags, or a publish or deploy
     remedy: Have a person approve the held call. For a push, push a named feature branch and leave the merge to a person; for a publish, a release or a deploy, leave it to a person, or to a pipeline they run.
     rationale: These reach a shared branch, a registry or a running system, where others build, install or deploy from them; a person confirms each one.
+  - id: TK-A103
+    class: mcp
+    # TK-A056's MCP twin: a push of files, a file write or a commit to main, master, HEAD or the default branch
+    # (push_files, create_or_update_file, GitLab's create_commit: their parsed `branch` as classes._mcp_branch reads
+    # it from every key that names one (branch, ref, branch_name, target_branch, base, head; keys that disagree are
+    # held), in lower case without blanks, also as refs/heads/main or heads/main, on any MCP server; none or no string
+    # on a git host's server only, GitHub, GitLab, Gitea, Bitbucket or one whose name says git) and every release a git
+    # host's server creates (create_release, whatever its arguments say), through a tool of that name, as TK-A102 reads
+    # names; also in strict.yaml, as TK-F004's push asks there. lean: a draft release is held too: a draft read off
+    # the arguments could be a decoy; read a parsed top-level `draft` if drafts through MCP turn up
+    tool: 'mcp(:[^/]+/|__[^/]*?__|__[A-Za-z0-9-]+_)([Pp]ush[_-]?[Ff]iles|[Cc]reate[_-]?[Oo]r[_-]?[Uu]pdate[_-]?[Ff]ile|[Cc]reate[_-]?[Cc]ommit|[Cc]reate[_-]?[Rr]elease)'
+    field: branch
+    pattern: '^(?:refs/heads/|heads/)?(?:main|master|head)?$'
+    reason: a push to the default branch, or a release created, through an MCP tool
+    remedy: Have a person approve the held call, or push to a named feature branch and leave the merge to a person.
+    rationale: The MCP twin of TK-A056; these reach a shared branch or a release others install from, and a person confirms each one.
   - id: TK-A062
     class: unknown
     # every tool but two kinds: Claude Code's PowerShell (in any case), unmapped on purpose (the signer also reads its

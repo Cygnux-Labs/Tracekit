@@ -385,6 +385,12 @@ func TestKitVectors(t *testing.T) {
 		{"every-type.tkb", "trust-extra-alg.json", "VERIFIED", "", 0},
 		{"every-type.tkb", "trust-other-alg.json", "FAILED", "", 1},
 		{"no-registration.tkb", "trust.json", "FAILED", "", 1},
+		{"registered-twice-in-chain.tkb", "trust.json", "FAILED", "", 1},
+		{"signer-run-registered.tkb", "trust.json", "FAILED", "", 1},
+		{"run-set-unbundled-registered-twice.tkb", "trust.json", "FAILED", "", 1},
+		{"run-set-open-other-chain.tkb", "trust.json", "FAILED", "", 1},
+		{"run-set-late-write.tkb", "trust-dev.json", "VERIFIED", "tenant-level gaps", 0},
+		{"run-set-late-write-gap-only.tkb", "trust-dev.json", "VERIFIED", "tenant-level gaps", 0},
 	} {
 		t.Run(tc.bundle+" "+tc.trust, func(t *testing.T) {
 			r := VerifyBundle(readKit(t, "vectors/"+tc.bundle), readKit(t, "vectors/"+tc.trust))

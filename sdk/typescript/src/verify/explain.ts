@@ -180,7 +180,7 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   "run chain": {
     pass: "Each run's records follow one another without a gap from the first: none deleted, swapped or added.",
     fail: "A run's records don't follow one another: one was deleted, swapped, copied from another run, or added "
-      + "after the run ended.",
+      + "after the run ended; or a run doesn't start with its registration, or holds a second one.",
   },
   "inclusion": {
     pass: "Each run's first and last records are in the checkpointed tree: the run wasn't rebuilt.",
@@ -232,14 +232,17 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   "label policies": { warn: "Policies runs were decided under that neither the bundle nor the trust config carries: "
     + "their labels are the signer's word, and one it left out wouldn't show." },
   "policy binding": {
-    pass: "Every policy.decision names the policy and matching engine the signer actually had bound at that point "
-      + "in its own run.",
-    fail: "A policy.decision names a policy or engine other than the one the signer had bound at that point: a "
-      + "rollback, a swap, or a decision backdated to before it.",
+    pass: "Every policy.decision names the policy and matching engine its own run's last ext policy.bound record "
+      + "named at that point.",
+    fail: "A policy.decision names a policy or engine other than the one its own run's last ext policy.bound "
+      + "record named: the signer changed its policy or engine without recording it. A rollback to a policy the "
+      + "run already bound still passes, because the signer writes a fresh policy.bound for it.",
   },
-  "policy binding (unverifiable)": { warn: "A policy.decision with no run.registered or policy.loaded binding "
-    + "before it in its own run: a bundle from before this field existed, or a run that registered before it. Not "
-    + "read as a mismatch." },
+  "policy binding (unverifiable)": { pass: "A policy.decision with no ext policy.bound before it in its own run: "
+    + "a bundle from before this ext name existed, or a run whose first decision an older signer or verifier "
+    + "made. Not read as a mismatch. Not checked at all: a policy change across a restart that happens before the "
+    + "run's next decision (its policy.bound then simply names the new policy, same as any other change), and "
+    + "decisions in a run that predates this check." },
   "content vault": { pass: "Who read or erased retained content, as the signer recorded it." },
   "tiers": {
     pass: "Tool calls by how they were captured: T2 gateway or executor, T1 adapter, T3 import (receipt only).",
@@ -354,8 +357,11 @@ export const MEANING: Record<string, Partial<Record<Check["status"], string>>> =
   },
   "run-set": {
     pass: "Every run of the tenant in the registry range is in the bundle (COMPLETE).",
-    fail: "A run of the tenant in the registry range is missing or cut short, or the bundle holds one that doesn't "
-      + "belong (INCOMPLETE).",
+    fail: "A run of the tenant in the registry range is missing or cut short, a run is registered twice (a second "
+      + "run under its name), a bundled open run isn't the one registered in the range, or the bundle holds one that "
+      + "doesn't belong (INCOMPLETE).",
+    warn: "The range starts after the registry's first leaf: a run registered before it isn't checked here. Check a "
+      + "run-set from 0 or run tracekit monitor. It doesn't mean a run is missing.",
   },
   "tenant-level gaps": { warn: "Signer gaps in the range that concern every tenant, such as witness failures." },
   "log tail": {

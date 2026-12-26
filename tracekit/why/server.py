@@ -383,6 +383,10 @@ class Store:
         self._watcher = threading.Thread(target=loop, daemon=True)
         self._watcher.start()
 
+    def wake(self) -> None:
+        """The watcher scans at once: a run was written under the root."""
+        self._wake.set()
+
     def stop(self, wait: float = 5) -> None:
         """Ends the watcher (the server is shutting down), waiting at most `wait` seconds for it."""
         self._stop.set()

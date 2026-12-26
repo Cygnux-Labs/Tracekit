@@ -3528,6 +3528,24 @@ class DevProfile(unittest.TestCase):
         self.assertNotIn("will be on", got["D-DATA-FS"]["detail"])
 
 
+class RuntimeRoom(unittest.TestCase):
+    def test_a_windows_runtime_dir_over_the_hooks_budget_fails_and_names_the_fix(self):
+        """#1459: with long paths off, a runtime dir over 90 characters blocked every Claude Code call."""
+        from tracekit.integrations import claude_code
+        got = {}
+        for d in ("C:\\" + "d" * 97, "C:\\" + "d" * 87):
+            rows = []
+            with mock.patch("os.name", "nt"), mock.patch.object(claude_code, "_long_paths", return_value=False), \
+                    mock.patch.object(autospawn, "runtime_dir", lambda create=True: d):
+                doctor._runtime_room(lambda id, ok, detail, fix, bad=doctor.FAIL: rows.append(
+                    doctor.result(id, doctor.OK if ok else bad, detail, fix)))
+            got[len(d)], = rows
+        self.assertEqual(got[100]["status"], doctor.FAIL)
+        self.assertIn("is 100 characters", got[100]["detail"])
+        self.assertIn("TRACEKIT_RUNTIME_DIR", got[100]["fix"])
+        self.assertEqual((got[90]["status"], got[90]["fix"]), (doctor.OK, ""))
+
+
 class Tailer(unittest.TestCase):
     """#797: a tailer_lost gap's signed reason says to run doctor to check the tailer, and doctor had no tailer check.
     The client config, the sudoers file and getfacl's output are faked in a temp folder: no root needed."""

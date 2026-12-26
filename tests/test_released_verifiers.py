@@ -243,21 +243,21 @@ class Released(Signed):
 
     def test_released_verifiers_read_todays_bundles(self):
         run = self.agent_run()
-        cases = {"an agent run": (self.export(run), "1.2.0")}
+        cases = {"an agent run": (self.export(run), "1.4.0")}
         # a run past the per-file limit, here lowered so it fills two parts: no released verifier reads parts
         files = v2.read_zip(cases["an agent run"][0][0])
         with mock.patch.object(v2, "MAX_ENTRY", max(len(b) for n, b in files.items() if n.startswith("runs/")) - 1), \
                 mock.patch("tracekit.bundle_v2.cited_policies", lambda events: set()):   # its policy is over the limit
             cases["a run in parts"] = (self.export(run), "1.4.0")
         self.findings(ANALYZER, run)
-        cases["the run, with a findings run not exported"] = (self.export(run), "1.2.0")
+        cases["the run, with a findings run not exported"] = (self.export(run), "1.4.0")
         # a sensor's loss names its sensor: an older verifier says it can't verify it rather than print a line about
         # an egress observer
         cases["a sensor covered it, then lost events"] = (self.export(self.sensor_run(effect=False)), "1.4.0")
         cases["a sensor's effect"] = (self.export(self.sensor_run(effect=True)), "1.4.0")
         cases["OpenShell blocked a connection, then lost events"] = (self.export(self.openshell_run()), "1.4.0")
-        cases["an A2A gateway call"] = (self.export(self.a2a_run()), "1.2.0")
-        cases["a C2C transfer"] = (self.export(self.transfer_run()), "1.2.0")
+        cases["an A2A gateway call"] = (self.export(self.a2a_run()), "1.4.0")
+        cases["a C2C transfer"] = (self.export(self.transfer_run()), "1.4.0")
         # its assurance is dev in 1.6 (approvals: self): an older verifier says it can't verify it, never witnessed
         cases["a grant the run's own user issued"] = (self.export(self.self_grant_run()), "1.6.0")
         cases["an approved call's retry"] = (self.export(self.approve_then_retry_run()), "1.4.0")
@@ -270,7 +270,7 @@ class Released(Signed):
                      for name, ext in (("approval decision", "approval.decision"),
                                        ("workspace effects", "workspace.effect"),
                                        ("app approvals", "approval.harness"), ("signer outages", "spool.window"),
-                                       ("otel import", "otel"))}
+                                       ("otel import", "otel"), ("policy binding", "policy.bound"))}
         log = Log(os.path.join(self.dir, "ext"))
         self.addCleanup(log.store.close)
         cases["an ext field and record"] = ((ext_bundle(log, os.path.join(self.dir, "ext.tkb")),

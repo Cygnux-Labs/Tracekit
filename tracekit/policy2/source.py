@@ -87,14 +87,16 @@ INERT_DATA = frozenset().union(
 # clause, `isinstance`), never called or handed on
 INERT_TYPES = frozenset({"json.JSONDecodeError", "json.JSONDecoder", "json.JSONEncoder"})
 
-# What a Browser Use 1.x cell finds bound before it runs, read from browser-use 1.0.3 to 1.0.9's REPL worker
-# (browser_use/repl/worker.py) and `from browser_harness.helpers import *` in browser-harness 0.1.13; a test checks it
-# against the installed harness. A cell may not rebind any of these. The names the harness imported read as if the
-# cell had imported them:
+# What a Browser Use 1.x cell finds bound before it runs, read from browser-use 1.0.3 to 1.0.12's REPL worker
+# (browser_use/repl/worker.py) and `from browser_harness.helpers import *` in browser-harness 0.1.13 to 0.1.16; a test
+# checks it against the installed harness. A cell may not rebind any of these. The names the harness imported read as
+# if the cell had imported them (`mimetypes` and `sys` from browser-harness 0.1.14 on: no call through either is on a
+# list the reader leaves unread or decides, so each is held):
 HARNESS_IMPORTS = {
-    "base64": "base64", "importlib": "importlib", "json": "json", "math": "math", "os": "os", "time": "time",
-    "urllib": "urllib", "ipc": "browser_harness._ipc", "paths": "browser_harness.paths", "Path": "pathlib.Path",
-    "urlparse": "urllib.parse.urlparse", "start_recording": "browser_harness.recorder.start_recording",
+    "base64": "base64", "importlib": "importlib", "json": "json", "math": "math", "mimetypes": "mimetypes", "os": "os",
+    "sys": "sys", "time": "time", "urllib": "urllib", "ipc": "browser_harness._ipc", "paths": "browser_harness.paths",
+    "Path": "pathlib.Path", "urlparse": "urllib.parse.urlparse",
+    "start_recording": "browser_harness.recorder.start_recording",
     "stop_recording": "browser_harness.recorder.stop_recording",
     "recording_dir": "browser_harness.recorder.recording_dir"}
 # and its own functions and objects, each of which may act: called only as a mapped helper, never handed on
@@ -105,6 +107,10 @@ HARNESS_OWN = frozenset({
     "cdp", "click_at_xy", "close_tab", "current_tab", "dispatch_key", "drain_events", "ensure_real_tab", "fill_input",
     "goto_url", "http_get", "iframe_target", "js", "list_tabs", "new_tab", "page_info", "press_key", "scroll",
     "switch_tab", "type_text", "upload_file", "wait", "wait_for_element", "wait_for_load", "wait_for_network_idle",
+    # browser_harness/helpers.py, from 0.1.14 (browser-use 1.0.11) on
+    "OWNER", "PAGE_INFO_ROOT_WAIT_S", "SLOW_CDP_METHODS", "SLOW_IPC_RESPONSE_TIMEOUT_SECONDS",
+    "UPLOAD_IPC_RESPONSE_TIMEOUT_SECONDS", "captcha_note", "list_browsers", "mark_tab", "name_session", "release_tabs",
+    "use_browser",
     # browser_use/repl/worker.py
     "__bu_display", "bu", "checkpoint", "downloads", "report_issue", "rotate_proxy", "screenshot", "search",
     "secret_names", "show_image", "solve_captcha", "type_secret"})

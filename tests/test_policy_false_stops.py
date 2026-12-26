@@ -557,3 +557,28 @@ class FalseStops(unittest.TestCase):
             self.assertTrue(shell._DATA_FILE.search(path), path)
         for path in ("a.sh", "a.py", "Makefile", ".bashrc", "notes.md.sh", "memory.sh"):
             self.assertFalse(shell._DATA_FILE.search(path), path)
+
+    WIN_STOPS = ("taskkill /IM python.exe /F", "taskkill /F /IM pythonw.exe", "taskkill /im py.exe",
+                 "taskkill /IM tracekit.exe /F", "taskkill /F /IM python*", "Stop-Process -Name python -Force",
+                 "stop-process -name tracekit", "Stop-Process -ProcessName py", "spps -Name python3.12",
+                 "kill -Name python", "Stop-Process -Name python,notepad", "Stop-Process -Name:pythonw",
+                 "Get-Process python | Stop-Process", "gps tracekit* | spps -Force",
+                 "Get-Process -Name py | Stop-Process -Force")
+    WIN_OTHER = ("taskkill /IM chrome.exe /F", "taskkill /PID 4242 /F", "Stop-Process -Name notepad",
+                 "Stop-Process -Id 4242", "Get-Process python", "Get-Process | Sort-Object CPU", "spps -Name code",
+                 "Get-Process notepad | Stop-Process", "echo 'taskkill /IM python.exe'")
+
+    def test_a_windows_process_stop_of_the_signer_is_denied(self):
+        # the dev signer runs as python -m tracekit signer: Windows' stops by name (Stop-Process, spps, kill -Name,
+        # taskkill /IM, a Get-Process piped to a stop) of python, pythonw, py, tracekit or tracekitd stop it, as
+        # pkill python does; another process's name, or a process id, isn't read
+        self.assert_denied("TK-D007", *self.WIN_STOPS)
+        self.assert_not("TK-D007", *self.WIN_OTHER)
+
+    def test_a_powershell_tool_stopping_the_signer_is_denied(self):
+        for pack in ("dev.yaml", "server.yaml"):
+            e = Engine(pc.build(os.path.join(PACKS, pack))[0])
+            for c in self.WIN_STOPS:
+                with self.subTest(pack=pack, command=c):
+                    d = svc.evaluate(e, "PowerShell", {"command": c})[0]
+                    self.assertEqual((d["verdict"], "TK-D007" in d["rule_ids"]), ("deny", True), d)

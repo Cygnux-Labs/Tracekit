@@ -272,16 +272,19 @@ def email(config, texts, failed=lambda failure: None):
     """Send `texts` as one plain-text email; 5xx is permanent and every other failure is retryable."""
     smtp = None
     try:
+        domain = config["from"].rsplit("@", 1)[1]
         message = EmailMessage()
         message["Subject"], message["From"], message["To"] = (
             config.get("subject", EMAIL_SUBJECT), config["from"], config["to"])
         message["Date"] = formatdate(localtime=True)
-        message["Message-ID"] = make_msgid(domain=config["from"].rsplit("@", 1)[1])
+        message["Message-ID"] = make_msgid(domain=domain)
         body = "\n".join(texts).encode("utf-8", "backslashreplace").decode("utf-8")
         message.set_content(body, cte="quoted-printable")
         context = ssl.create_default_context()
-        smtp = smtplib.SMTP_SSL(config["server"], config["port"], timeout=TIMEOUT_S, context=context) if (
-            config["security"] == "tls") else smtplib.SMTP(config["server"], config["port"], timeout=TIMEOUT_S)
+        # Supply local_hostname so smtplib skips socket.getfqdn(), whose reverse DNS lookup ignores timeout.
+        smtp = (smtplib.SMTP_SSL(config["server"], config["port"], local_hostname=domain, timeout=TIMEOUT_S,
+                                 context=context) if config["security"] == "tls"
+                else smtplib.SMTP(config["server"], config["port"], local_hostname=domain, timeout=TIMEOUT_S))
         if config["security"] == "starttls":
             smtp.starttls(context=context)
         if config["credentials"]:

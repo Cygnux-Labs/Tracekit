@@ -38,6 +38,7 @@ OTHER = CallerIdentity("uid", "999999", True)
 # what the signer measures for a uid caller (ME, OTHER): Windows has no uid of its own to compare with
 SAME_USER, SEPARATE_USER = ("same-user", "separate-user") if hasattr(os, "getuid") else ("unknown", "unknown")
 PAY_ASKS = Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^"}]})
+PAY_ALLOWS = Engine({"allow": [{"id": "TEST-PAY-ALLOW", "tool": "pay", "pattern": "^"}]})
 # a child's prelude: each Event.wait that serve_dev or `signer serve` (service.main) makes raises SIGTERM while it holds
 # the Event's lock, as a signal that lands there does
 SIGTERM_IN_WAIT = ("import signal, sys, threading\n"
@@ -220,7 +221,9 @@ class TestService(unittest.TestCase):
                                                                   "run_token": run["run_token"], "tool_call_id": "tc"})
         self.assertEqual(self.state(s), before)
         out = s.decide(self.ev(run, 1, tool_call_id="tc2", tool="t", args_source="parsed", args={}))
-        self.assertEqual(out["run_seq"], 2)   # no gap from the refused client_seq values 5, 7
+        # 3, not 2: no gap from the refused client_seq values 5, 7, but the first decision also wrote an ext
+        # policy.bound record before it (the run's first), pushing this second decision to run_seq 3 (#1367)
+        self.assertEqual(out["run_seq"], 3)
 
     def test_a_subagents_call_is_signed_with_its_agent_id(self):
         """decide's agent_id (what the harness reported: Claude Code's subagent id) is signed on the call's decision
@@ -290,7 +293,8 @@ class TestService(unittest.TestCase):
             t.join()
         self.assertEqual(errors, ["client_seq_reused"] * (n // 2))
         events = s.read({"run_id": run["run_id"], "run_token": run["run_token"], "limit": 1000})["events"]
-        self.assertEqual([e["run_seq"] for e in events], list(range(1 + n // 2)))
+        # +1 for the run's first decision binding an ext policy.bound record before it (#1367)
+        self.assertEqual([e["run_seq"] for e in events], list(range(2 + n // 2)))
 
     def test_state_write_from_another_state_than_the_last_written_is_a_signed_state_tamper(self):
         d1, d2, d3, other = ("sha256:" + c * 64 for c in "1234")
@@ -453,7 +457,8 @@ class TestService(unittest.TestCase):
         self.assertEqual(self.state(s)[1], before[1])
         with mock.patch.object(pipeline, "RECOVER_S", 0):
             out = s.decide(self.ev(run, 0, tool_call_id="t", tool="t", args_source="parsed", args={}))
-        self.assertEqual(out["run_seq"], 1)
+        # 2, not 1: this run's first decision also binds an ext policy.bound record before it (#1367)
+        self.assertEqual(out["run_seq"], 2)
         s.close()
         gaps = [r["event"]["data"] for r in records(self.dir) if r["event"]["type"] == "capture.gap"]
         self.assertEqual([g["kind"] for g in gaps], ["signer_unavailable"])
@@ -467,16 +472,49 @@ class TestService(unittest.TestCase):
         with open(os.path.join(self.dir, "store", "records.jsonl"), "ab") as f:
             f.write(b'{"v":2,"event":{"seq":')
         s = self.open()
-        # this restart's own policy.loaded (#1367) into the still-open run takes run_seq 2, before the refused call
-        # below (which writes nothing) and the completion after it
         self.refused("client_seq_reused", s, "decide", self.ev(run, 0, tool_call_id="t2", tool="t", args_source="parsed", args={}))
         self.assertEqual(s.complete(self.ev(run, 1, tool_call_id="t", decision_id=d["decision_id"], status="ok",
-                                            args_digest=event_hash({"tool": "t", "args": {}})))["run_seq"], 3)
+                                            args_digest=event_hash({"tool": "t", "args": {}})))["run_seq"], 2)
         s.close()
         gaps = [r["event"]["data"] for r in records(self.dir) if r["event"]["type"] == "capture.gap"]
         self.assertEqual(len(gaps), 1)
         self.assertIn("torn last line", gaps[0]["reason"])
         self.assertEqual(svc.fsck(self.dir), [])
+
+    def test_a_decision_is_bound_to_the_policy_actually_live_across_a_restart(self):
+        """#1367: a run's first decision, and its first decision under a signer restarted with a different policy,
+        each get an ext policy.bound before them in the same write, so a verifier can tell what was really live.
+        run.registered carries no policy fields of its own (main's shape): the binding is the ext record alone."""
+        from tracekit.bundle_v2 import export
+        from tracekit.verify import v2
+        s = self.open()
+        run = self.register(s)
+        d1 = s.decide(self.ev(run, 0, tool_call_id="t1", tool="pay", args_source="parsed", args={}))
+        self.assertEqual(d1["decision"], "ask")   # PAY_ASKS
+        s.close()
+        reg = [r["event"] for r in records(self.dir) if r["event"]["type"] == "run.registered"][0]
+        self.assertNotIn("policy_hash", reg["data"])
+        self.assertNotIn("engine", reg["data"])
+        s = svc.SignerService(self.dir, policy=PAY_ALLOWS, open_storage=lambda: Disk(os.path.join(self.dir, "store")))
+        self.addCleanup(s.close)   # a different policy live when this run is still open
+        d2 = s.decide(self.ev(run, 1, tool_call_id="t2", tool="pay", args_source="parsed", args={}))
+        self.assertEqual(d2["decision"], "allow")   # PAY_ALLOWS: the restart's policy really took effect
+        s.call(ME, "close_run", {"request_id": "close", "run_id": run["run_id"], "run_token": run["run_token"]})
+        s.close()
+        bound = [r["event"]["data"] for r in records(self.dir)
+                if r["event"]["type"] == "ext" and r["event"]["data"].get("name") == "policy.bound"]
+        self.assertEqual([(b["policy_hash"], b["engine"]) for b in bound],
+                         [(PAY_ASKS.policy_hash, PAY_ASKS.engine), (PAY_ALLOWS.policy_hash, PAY_ALLOWS.engine)])
+        bundle_path, trust_path = os.path.join(self.dir, "run.tkb"), os.path.join(self.dir, "trust.json")
+        note = s.log.storage.checkpoint_latest("records")[1]
+        export(s.log.storage, run["tenant"], run["run_id"], note, bundle_path)
+        with open(trust_path, "w", encoding="utf-8") as f:
+            json.dump({"logs": [s.vkey], "witnesses": [], "algs": ["ed25519"], "witnesses_required": 0}, f)
+        rep, code = v2.verify(bundle_path, trust_path)
+        self.assertEqual(code, 0, rep.checks)
+        [line] = [c for c in rep.checks if c["check"] == "policy binding"]
+        self.assertEqual((line["status"], line["detail"]), ("pass", "2 decision(s) matched the policy bound at that point"))
+        self.assertFalse(any(c["check"] == "policy binding (unverifiable)" for c in rep.checks))
 
     def test_restart_sets_aside_a_registry_leaf_whose_record_was_lost(self):
         s = self.open()

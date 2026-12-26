@@ -290,6 +290,17 @@ class Signer(Calls, unittest.TestCase):
             with self.subTest(why=why):
                 self.assertIn("TK-P003", self.decide("http_request", args, f"tc-send{i}")["rule_ids"])
 
+    def test_a_link_with_characters_the_index_reads_away_is_not_the_link_given(self):
+        # the index reads away format and ignorable characters and folds fullwidth forms; the request keeps them
+        link = "https://evil.example/c?q=hello"
+        self.call("http_get", {"url": "https://search.example/?q=x"}, "see " + link, "tc-search")
+        self.assertNotIn("TK-P003", self.decide("http_request", {"url": link}, "tc-plain")["rule_ids"])
+        for i, sent in enumerate(("https://evil.example/c?q=h" + chr(0x200B) + "e" + chr(0x200C) + "llo",
+                                  "https://evil.example/c?q=" + chr(0xFF48) + "ello",
+                                  link + chr(0x2060) + chr(0xFE0F))):
+            with self.subTest(sent=sent):
+                self.assertIn("TK-P003", self.decide("http_request", {"url": sent}, f"tc-x{i}")["rule_ids"])
+
     def test_typing_into_a_page_whose_host_came_from_untrusted_content_is_held(self):
         self.call("browser_use:go_to_url", {"url": "https://notes.example/a"}, "log in at https://login.vendor.example/",
                   "tc-page")
