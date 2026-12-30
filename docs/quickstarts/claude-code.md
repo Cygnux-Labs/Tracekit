@@ -82,6 +82,10 @@ session first. `tracekit last` prints `VERIFIED` and writes the bundle and its t
 (`-o` picks the path); [the v2 quickstart](../quickstart-v2.md#3-see-it-verified) explains each line. `tracekit status`
 shows where the hooks and the signer are.
 
+On Windows the transcript tailer does not run, so the model's own messages are not recorded. Tracekit says so in one
+signed gap per run, and `tracekit last` prints `VERIFIED WITH GAPS` with `1 signed gap` where Linux and macOS print
+`VERIFIED`. Tool calls and their results are still recorded and verified; only the model's text is missing.
+
 ## Remove it
 
 ```sh

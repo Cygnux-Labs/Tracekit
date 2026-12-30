@@ -74,6 +74,7 @@ What Tracekit guarantees and doesn't, per deployment, on one page: [guarantees](
 | Without harness binding, any process of the agent's user can write into the agent's runs or start runs of its own. | The signer knows the caller by uid; run tokens are readable by that uid. | Register the harness (`--harness`, Linux). | [quickstart](quickstart-v2.md#system-mode-linux-macos-experimental) |
 | System mode requires an agent user that is not root and not in a sudo, wheel, admin, docker or similar group. | Such a user could take over the signer. | `tracekit doctor` (`D-AGENT-PRIV`) checks it. | [doctor](doctor.md#v2-checks) |
 | When the transcript tailer's ACL or sudo rule can't be set up, every run records a `tailer_lost` gap instead. | The tailer needs read access to the agent's transcripts. | Fix the setup init reports. | [deployment](deploy.md#laptop-system-mode) |
+| On native Windows no Claude Code run records the model's text or reasoning: the transcript tailer is POSIX-only, so each run records one `tailer_lost` gap saying so. A session whose hook payloads never name its transcript records the same gap at its SessionEnd. | The tailer opens the transcript with `O_NOFOLLOW`, checks its owner by uid and runs as a detached POSIX process. | Run Claude Code under WSL or on Linux or macOS where the model's text must be in the record; its tool calls are recorded on Windows. | [coding agents](coding-agents.md) |
 
 ## Signer and capture
 

@@ -4,6 +4,7 @@ and runtime dir, nothing of this checkout on the path) take the three steps a us
 framework whose package installs here), `tracekit last`. Then Claude Code's v2 hook. Each run must verify, and the three
 steps must fit in STEPS_BUDGET_S. Builds and installs from the package index, so it runs only with TRACEKIT_QUICKSTART=1
 (`make quickstart`)."""
+import glob
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 import pytest
 
@@ -62,11 +64,12 @@ class Quickstart(unittest.TestCase):
     def approve_when_asked(self, aid):
         self.assertIn("approved: ", self.sh(self.tracekit, "approvals", "approve", aid).stdout)
 
-    def last(self):
-        """Step 3; its time."""
+    def last(self, gap=False):
+        """Step 3; its time. gap: the run has the one signed gap a Claude Code run gets on Windows (no tailer)."""
         t = time.monotonic()
         out = self.sh(self.tracekit, "last").stdout
-        self.assertRegex(out, r"\nVERIFIED: (\d+ tool calls? in |no tool calls recorded; )?\d+ signed records, none changed")
+        self.assertRegex(out, r"\nVERIFIED WITH GAPS: \d+ tool calls? in \d+ signed records, none changed.* 1 signed gap\b"
+                         if gap else r"\nVERIFIED: (\d+ tool calls? in |no tool calls recorded; )?\d+ signed records, none changed")
         self.assertIn("\nNOT PROOF AGAINST THE AGENT: ", out)   # a dev signer
         self.assertIn("next: tracekit view --dev", out)
         return time.monotonic() - t
@@ -106,7 +109,9 @@ class Quickstart(unittest.TestCase):
         return proc.wait(120) if wait else proc
 
     def test_claude_code_hook(self):
-        self.assertEqual(self.hook("SessionStart"), 0)
+        transcript = os.path.join(self.dir, "t.jsonl")   # Claude Code names one; with none the run gets a gap
+        open(transcript, "w").close()
+        self.assertEqual(self.hook("SessionStart", transcript_path=transcript), 0)
         ls = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
         self.assertEqual(self.hook("PreToolUse", "c1", **ls), 0)
         self.assertEqual(self.hook("PostToolUse", "c1", tool_response={"stdout": "agent.py"}, **ls), 0)
@@ -125,7 +130,12 @@ class Quickstart(unittest.TestCase):
         self.assertEqual(self.hook("PreToolUse", "c4", tool_name="Bash", tool_input=HELD), 0)
         self.assertEqual(self.hook("PostToolUse", "c4", tool_name="Bash", tool_input=HELD, tool_response={}), 0)
         self.assertEqual(self.hook("SessionEnd", reason="exit"), 0)
-        self.last()
+        self.last(gap=os.name == "nt")   # the tailer is POSIX-only: Windows says so in a signed gap
+        if os.name == "nt":
+            [bundle] = glob.glob(os.path.join(self.dir, "*.tkb"))
+            with zipfile.ZipFile(bundle) as z:
+                records = b"".join(z.read(n) for n in z.namelist())
+                self.assertIn(b"the transcript tailer does not run on Windows", records)
 
 
 if __name__ == "__main__":
