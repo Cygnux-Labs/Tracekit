@@ -1787,6 +1787,31 @@ class Codex(unittest.TestCase):
         self.assertEqual((s["in"], s["out"], s["cr"], s["w"]), tuple(
             signed[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")))
 
+    def test_a_session_step_takes_its_counts_from_usage_from_codex(self):
+        """One mapping: a stand-in for usage.from_codex decides the step, so a copy of its arithmetic in tips (which
+        the next Codex field change would split from the signed usage) fails here."""
+        record = usage(0, 300)
+        d = tmp(self)
+        write_jsonl(os.path.join(d, "2026", "10", "10", "rollout-2026-10-10T09-00-10-9f0c9a11.jsonl"),
+                    rollout("9f0c9a11-0000-4000-8000-000000000001") + [record])
+        mapped = {"input_tokens": 7, "output_tokens": 11, "cache_read_tokens": 13, "cache_write_tokens": 17}
+        with mock.patch.object(token_usage, "from_codex", return_value=mapped) as from_codex:
+            s = next(iter(tips.read_codex_sessions(d, 0)[0].values()))["steps"][0]
+        from_codex.assert_called_once_with(record["payload"]["usage"])
+        self.assertEqual((s["in"], s["out"], s["cr"], s["w"]), (7, 11, 13, 17))
+
+    def test_a_response_id_counts_once_cached_over_input_leaves_no_input_and_an_empty_usage_is_a_zero_step(self):
+        over = {"input_tokens": 100, "cached_input_tokens": 400, "output_tokens": 7}
+        first, again, empty = usage(0, 0), usage(1, 0), usage(2, 0)
+        first["payload"]["usage"] = over
+        again["payload"].update(response_id=first["payload"]["response_id"], usage={"input_tokens": 999, "output_tokens": 9})
+        empty["payload"]["usage"] = {}
+        d = tmp(self)
+        write_jsonl(os.path.join(d, "2026", "10", "10", "rollout-2026-10-10T09-00-10-9f0c9a11.jsonl"),
+                    rollout("9f0c9a11-0000-4000-8000-000000000001") + [first, again, empty])
+        steps = next(iter(tips.read_codex_sessions(d, 0)[0].values()))["steps"]
+        self.assertEqual([(s["in"], s["out"], s["cr"], s["w"]) for s in steps], [(0, 7, 400, 0), (0, 0, 0, 0)])
+
     def test_cached_and_written_tokens_are_not_counted_twice(self):
         agents, _files, _bad = tips.read_codex_sessions(self.week(), 0)
         s = next(iter(agents.values()))["steps"][1]   # 63_000 cached + 3_000 written, no input of its own
