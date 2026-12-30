@@ -1095,6 +1095,12 @@ in a newline), except eight that look for one thing after another with any text 
 | `server-comms.yaml` | payments, email, chat | moving money, mass email and whole-channel notifications ask |
 | `server-core.yaml` | every tool (composed by `server.yaml` and `dev.yaml`) | `extends: coding.yaml`; a secret in a call, a credentials file, the cloud metadata service, a command run through another command's options (deny); a command or code through an MCP tool and an A2A message (ask); maps the Anthropic `bash` tool to `shell` |
 
+A signer's start reads two things made from the bundled packs, so a change to a pack (or to a pack it extends)
+needs both in the same pull request: the pack's hash in `RELEASED` (`tracekit/policy2/compile.py`; build skips the
+lint of a pack at that hash), and `tracekit/policy2/_prefilters.py`, the prefilters of each pattern, which
+`python scripts/gen_prefilters.py` writes. `tests/test_policy2.py` fails until both are updated. Until then nothing
+is decided differently: a changed pack misses its hash and is linted, and a new pattern's prefilters are computed.
+
 ### What the laptop default holds
 
 Every call is decided, signed and recorded. The laptop default (`dev.yaml`) asks a person, or denies, for these, and

@@ -169,3 +169,99 @@ def rule_calls(policies, per=3):
                     if text.strip():
                         calls += [("Bash", {"command": f}) for f in fillers(text)]
     return calls
+
+
+# A prefilter's literals: a rule is searched only in a subject holding one. A literal dropped from a generated or
+# changed prefilter loosens only the subjects that hold it and none of the others, which a plain sample rarely is
+# (a pattern's sample holds most of its literals): `aimed` writes those.
+def _aim(items, rng, out, want, avoid):
+    """`_walk`, choosing at each branch, repeat and class what spells `want` and keeps out of `avoid`."""
+    for op, av in items:
+        if op == sc.BRANCH or op in _REPEATS:
+            if op == sc.BRANCH:
+                choices = [[alt] for alt in av[1]]
+            else:
+                low, high, body = av
+                choices = [[body] * n for n in range(low, min(high, low + 2) + 1)]
+            rng.shuffle(choices)
+            base, best = len(out), None
+            for bodies in choices:   # scored on the whole text so far: sre moves an alternation's common start before it
+                del out[base:]
+                for body in bodies:
+                    _aim(body, rng, out, want, avoid)
+                score = _score("".join(out).lower(), want, avoid)
+                if best is None or score > best[0]:
+                    best = (score, out[base:])
+                if score[0] and score[2]:   # holds it and none of the others: the walk has what it wants here
+                    break
+            del out[base:]
+            out += best[1]
+        elif op == sc.SUBPATTERN:
+            _aim(av[-1], rng, out, want, avoid)
+        elif op == getattr(sc, "ATOMIC_GROUP", None):
+            _aim(av, rng, out, want, avoid)
+        elif op == sc.IN and not any(k == sc.NEGATE for k, _ in av):
+            text = "".join(out).lower()
+            ch = next((want[k] for k in range(len(want) - 1, -1, -1) if text.endswith(want[:k]) and _in(av, want[k])),
+                      None)
+            out.append(ch) if ch else _walk([(op, av)], rng, out)
+        else:
+            _walk([(op, av)], rng, out)
+
+
+def _score(text, want, avoid):
+    spelled = len(want) if want in text else max((k for k in range(1, len(want)) if text.endswith(want[:k])), default=0)
+    return want in text, spelled, not any(a in text for a in avoid)
+
+
+def _in(av, ch):
+    """Whether a class (an `IN`'s items) holds `ch`, read as a match ignoring case does."""
+    for kind, value in av:
+        if kind == sc.LITERAL and chr(value).lower() == ch \
+                or kind == sc.RANGE and value[0] <= ord(ch) <= value[1] \
+                or kind == sc.CATEGORY and (value == sc.CATEGORY_SPACE and ch.isspace()
+                                            or value == sc.CATEGORY_DIGIT and ch.isdigit()
+                                            or value == sc.CATEGORY_WORD and (ch.isalnum() or ch == "_")):
+            return True
+    return False
+
+
+def aimed(pattern, literal, literals, matches, tries=10):
+    """A text `matches` (the compiled pattern's search) that holds `literal` and none of `literals`' others but those
+    inside it, lower-cased as a prefilter reads it; None when 10 walks find none. The same text each run."""
+    avoid = [o for o in literals if o != literal and o not in literal]
+    rng = random.Random(zlib.crc32(f"{pattern}\0{literal}".encode()))
+    tree = sp.parse(pattern)
+    for _ in range(tries):
+        out = []
+        _aim(tree, rng, out, literal, avoid)
+        for text in ("".join(out), "x " + "".join(out), "".join(out) + " x"):
+            low = text.lower()
+            if literal in low and not any(a in low for a in avoid) and matches(text):
+                return text
+    return None
+
+
+def near_miss(text, literal):
+    """`text` with one character of `literal` changed, so it holds that literal no more."""
+    at = text.lower().index(literal) + len(literal) // 2
+    return text[:at] + ("q" if text[at].lower() != "q" else "z") + text[at + 1:]
+
+
+def aimed_texts(rules, literals, compile_):
+    """{(pattern, literal): `aimed`'s text or None} for each literal of each rule's pattern and `unless`. `rules`: the
+    packs' rules; `literals` and `compile_`: the engine's prefilter and its compile of a rule's field."""
+    texts, seen = {}, set()
+    for rule in rules:
+        for field in ("pattern", "unless"):
+            pattern = rule.get(field)
+            lits = literals(pattern) if pattern and pattern not in seen else None
+            seen.add(pattern)
+            for literal in lits or ():
+                texts[pattern, literal] = aimed(pattern, literal, lits, compile_(rule, field).search)
+    return texts
+
+
+def prefilter_calls(text, literal):
+    """The calls carrying an `aimed` text and its `near_miss`."""
+    return _carriers(text) + _carriers(near_miss(text, literal))

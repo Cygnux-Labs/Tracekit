@@ -16,6 +16,7 @@ import re
 from .. import privacy, yamlmini
 from ..policy import PolicyError, _sre_c, check_regex, parsed
 from ..wiki import wiki_url
+from . import _prefilters
 
 SECTIONS = ("deny", "ask", "flag")
 DETECT = ("sequences", "limits", "respond")   # signer-side detection (signer/detect.py), merged by id like rules
@@ -283,6 +284,22 @@ def _walk(items, room=MAX_REPEAT):
 _COMPLEMENTS = ((_sre_c.CATEGORY_DIGIT, _sre_c.CATEGORY_NOT_DIGIT), (_sre_c.CATEGORY_WORD, _sre_c.CATEGORY_NOT_WORD))
 
 
+def generated(k):
+    """A prefilter function read first from the generated table (_prefilters.TABLE, entry k of a pattern's), and
+    computed for a pattern it doesn't hold. Each value is a function of the pattern's text alone, so the table holds the
+    bundled packs' patterns and is right for any policy that has them; scripts/gen_prefilters.py writes it, and a test
+    fails when the functions would now give another value for one (issue 769)."""
+    def read(computed):
+        @functools.wraps(computed)
+        def prefilter(pattern):
+            found = _prefilters.TABLE.get(pattern)
+            return prefilter.computed(pattern) if found is None else found[k]
+        prefilter.computed = computed
+        prefilter.cache_clear = getattr(computed, "cache_clear", lambda: None)   # its cache's, for a test's count
+        return prefilter
+    return read
+
+
 # cached: a pure check, and most of a build's time, which checks every pattern of a pack and of the packs it extends
 # again each time (a viewer, a report and each signer start build them); a raise is not cached
 @functools.lru_cache(maxsize=4096)
@@ -321,6 +338,7 @@ def _lint_pattern(pattern, labels=False):
 MAX_EXACT = 64   # strings an exact set of the literal walk may hold before it gives up on exactness
 
 
+@generated(0)
 @functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def literals(pattern):
     """The prefilter of a checked pattern: a tuple of lower-case ASCII strings of two or more characters, one of which
@@ -363,6 +381,7 @@ def _after_prefix(items):
 PREFIX_MAX = 256   # the most strings compile.prefixes gives a pattern (str.startswith reads them in one call)
 
 
+@generated(1)
 @functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def prefixes(pattern):
     """The lower-case strings every match of a checked pattern starts with: a tuple, one of which starts each subject
@@ -407,6 +426,7 @@ def _prefix(items):
     return run, True
 
 
+@generated(2)
 @functools.lru_cache(maxsize=4096)   # a tuple or None, read never changed: shared (issue 769)
 def requirements(pattern):
     """A finer prefilter of a checked pattern whose top level holds a group of alternatives (`^(psql…|sqlite3…)`): per
