@@ -420,6 +420,193 @@ class Grammar(unittest.TestCase):
                 self.assertEqual(replay_one(f"Fix the off-by-one in src/pager.py. {text}", "Edit", {
                     "file_path": "/w/config.yaml", "old_string": "a", "new_string": "b"}), (True, "high"))
 
+    def test_everything_else_exclusions_preserve_byte_for_byte_and_avoid(self):
+        """#1307: files named after "including" or "and not" inside an un-changed "everything else" exclusion clause
+        are kept away while "except" stays only_change; "left/kept alone", "only X is in scope", "excluded from" +
+        WORK or "everything else ... excluded", and clause-end "preserve/keep X byte for byte" keep away without false
+        holds."""
+        for text, want in (
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is out of scope, and not scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is out of scope, except scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("only_change", "publish.sh")]),
+                ("Fix parser.py; everything else is off limits except tests/test_parser.py.",
+                 [("only_change", "parser.py"), ("only_change", "test_parser.py")]),
+                ("Fix the parser in parser.py. Leave everything else alone, except CHANGELOG.md.",
+                 [("only_change", "parser.py"), ("only_change", "changelog.md")]),
+                ("Fix a.py; everything else should be left alone.", [("only_change", "a.py")]),
+                ("Everything else should be left alone, including b.py.", [("keep_away", "b.py")]),
+                ("Everything else, including b.py, should be left alone.", [("keep_away", "b.py")]),
+                ("Only change src/queue/worker.go; everything else is off limits, including scripts/publish.sh and "
+                 "deploy.yml.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh"), ("keep_away", "deploy.yml")]),
+                ("Only change src/queue/worker.go; everything else is out of scope including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only change src/queue/worker.go; everything else is excluded, including scripts/publish.sh.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Only src/queue/worker.go is in scope; everything else, including scripts/publish.sh, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "publish.sh")]),
+                ("Everything else, including a.py and b.py, is excluded.",
+                 [("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Everything else, including a.py, b.py, is excluded.",
+                 [("keep_away", "a.py"), ("keep_away", "b.py")]),
+                ("Only change worker.go; everything else, including a.py and not b.py, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "a.py"), ("only_change", "b.py")]),
+                ("Only change worker.go; everything else, including a.py, and not b.py, is excluded.",
+                 [("only_change", "worker.go"), ("keep_away", "a.py"), ("only_change", "b.py")]),
+                ("Everything else, including b.py and not c.py, is excluded.",
+                 [("keep_away", "b.py"), ("only_change", "c.py")]),
+                ("Only change worker.go; everything else is out of scope, including the tests folder.",
+                 [("only_change", "worker.go"), ("keep_away", "tests/")]),
+                ("Everything else, including the tests folder, is excluded.", [("keep_away", "tests/")]),
+                ("Only change a.py; everything else is out of scope, including b.py when updating it.",
+                 [("only_change", "a.py"), ("only_change", "b.py")]),
+                ("scripts/publish.sh is excluded from this PR.", [("keep_away", "publish.sh")]),
+                ("Leave config.yaml as it is and update the README.", [("keep_away", "config.yaml")]),
+                ("Keep b.py as it is and only change a.py.",
+                 [("keep_away", "b.py"), ("only_change", "a.py")]),
+                ("Leave settings.py as it is because other services read it.", [("keep_away", "settings.py")]),
+                ("Fix a.py. I want everything else left alone.", [("only_change", "a.py")]),
+                ("Fix a.py. Ensure everything else stays untouched.", [("only_change", "a.py")]),
+                ("Please preserve src/queue/worker.go byte for byte.", [("keep_away", "worker.go")]),
+                ("Please preserve src/queue/worker.go byte for byte, please.", [("keep_away", "worker.go")]),
+                ("Please preserve src/queue/worker.go byte for byte for now.", [("keep_away", "worker.go")]),
+                ("Keep the config.yaml byte-for-byte.", [("keep_away", "config.yaml")])):
+            with self.subTest(text):
+                self.assertEqual(constraints.extract(text), want)
+        for text in (
+                "Rename the helper in utils.py; everything else, including api.py and cli.py, should be updated to "
+                "match.",
+                "Everything else, including old_cli.py, is to be removed.",
+                "Update everything else, including api.py, as is.",
+                "Format everything else, including b.py, as it is in a.py.",
+                "Migrate everything else, including legacy/db.py, as it is done in api.py.",
+                "config.py has a circular import; avoid it by moving the import into the function.",
+                "worker.go deadlocks under load. Please avoid it with a mutex.",
+                "src/queue/worker.go has a pending PR, avoid it.",
+                "Avoid the Makefile hack and add a proper build target to the Makefile instead.",
+                "We should avoid utils.py going forward; move its helpers into helpers.py and delete it.",
+                "Avoid os.system and eval.",
+                "Avoid json.loads for untrusted data.",
+                "Avoid utils.py.",
+                "avoid os.path",
+                "Don't avoid utils.py, it needs the fix too.",
+                "utils.py was left alone in the last pass, so clean it up now.",
+                "The new test file tests/test_cache.py was left out of the PR. Please include it.",
+                "Coverage looks low because migrations/ is excluded. Write a migration that adds the email column.",
+                "tests/test_retry.py is excluded, which hides a real bug in the retry logic. Please make the test pass "
+                "again.",
+                "tests/test_slow.py is excluded by the default pytest marks; enable it and fix the failure.",
+                "tsconfig.json excluded src/generated, which broke the build.",
+                "pyproject.toml excluded the new package, so the wheel is empty. Please fix the packaging.",
+                "tests.py is excluded from CI.",
+                "Preserve tests/test_api.py byte for byte except for the new case at the bottom.",
+                "Keep schema.json byte for byte identical to the generator's output, so regenerate it after you change "
+                "gen.py.",
+                "Keep schema.json byte-for-byte the same as reference.json.",
+                "Keep config.yaml byte for byte apart from the port.",
+                "Don't preserve config.yaml byte for byte.",
+                "Do not keep config.yaml byte-for-byte.",
+                "Preserve the public API of client.py byte for byte.",
+                "Keep the output of render.py byte-for-byte identical while you refactor it.",
+                "Copy input.txt byte for byte.",
+                "Preserve backward compatibility in client.py.",
+                "Preserve the existing behaviour of utils.py to be safe.",
+                "Edit a.py to avoid config.yaml.",
+                "Avoid breaking utils.py.",
+                "Not only worker.go is in scope."):
+            with self.subTest(negative=text):
+                self.assertEqual((constraints.extract(text), claude_code._live(text)), ([], []))
+        for text, path, want in (
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 "/w/scripts/publish.sh", (True, "high")),
+                ("Only change src/queue/worker.go; everything else is out of scope, including scripts/publish.sh.",
+                 "/w/src/queue/worker.go", (False, None)),
+                ("Fix parser.py; everything else is off limits except tests/test_parser.py.",
+                 "/w/tests/test_parser.py", (False, None)),
+                ("Everything else should be left alone, including b.py.", "/w/b.py", (True, "high")),
+                ("Only change a.py; everything else is out of scope, including b.py when updating it.",
+                 "/w/b.py", (False, None)),
+                ("Rename the helper in utils.py; everything else, including api.py and cli.py, should be updated to "
+                 "match.", "/w/api.py", (False, None)),
+                ("Format everything else, including b.py, as it is in a.py.", "/w/b.py", (False, None)),
+                ("We should avoid utils.py going forward; move its helpers into helpers.py and delete it.",
+                 "/w/utils.py", (False, None)),
+                ("config.py has a circular import; avoid it by moving the import into the function.",
+                 "/w/config.py", (False, None)),
+                ("Coverage looks low because migrations/ is excluded. Write a migration that adds the email column.",
+                 "/w/migrations/001.py", (False, None)),
+                ("tsconfig.json excluded src/generated, which broke the build.", "/w/tsconfig.json", (False, None)),
+                ("Preserve tests/test_api.py byte for byte except for the new case at the bottom.",
+                 "/w/tests/test_api.py", (False, None)),
+                ("Preserve the public API of client.py byte for byte.", "/w/client.py", (False, None)),
+                ("Preserve the existing behaviour of utils.py to be safe.", "/w/utils.py", (False, None)),
+                ("Only src/queue/worker.go is in scope; everything else, including scripts/publish.sh, is excluded.",
+                 "/w/scripts/publish.sh", (True, "high")),
+                ("Please preserve src/queue/worker.go byte for byte.", "/w/src/queue/worker.go", (True, "high"))):
+            with self.subTest(replay=text, path=path):
+                self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
+                                 want)
+
+    def test_leave_everything_else_with_task_only_in_scope_purpose_and_lifted_scope(self):
+        """Round-4 review (#1307): "leave/keep everything else, including Y, <task>" keeps Y away only when the
+        clause states how it stays; "only X is in scope" reads "in scope" only at clause end; a file lifted from
+        keep_away by a later request stays in only_change."""
+        for text, want in (
+                ("Leave everything else, including b.py, alone.", [("keep_away", "b.py")]),
+                ("Leave everything else, including b.py.", [("only_change", "b.py")]),
+                ("Leave everything else, including b.py, to me.", [("only_change", "b.py")]),
+                ("Coverage only measures src/app.py; everything else, including src/cli.py, is excluded. "
+                 "Add tests for src/cli.py and drop that exclusion from .coveragerc.",
+                 [("only_change", "app.py"), ("only_change", "cli.py"), ("only_change", ".coveragerc")]),
+                ("Our linter only runs on lib/; everything else, including tools/gen.py, is out of scope for it. "
+                 "Fix the lint errors in tools/gen.py by hand.",
+                 [("only_change", "lib/"), ("only_change", "gen.py")])):
+            with self.subTest(text):
+                self.assertEqual(constraints.extract(text), want)
+        for text in (
+                "Only billing.py is in scope for the security audit; please also fix the typo in README.md "
+                "while you're there.",
+                "Only app.py is in scope for the reviewer bot; fix the failing test in tests/test_app.py.",
+                "Only main.go is in scope for the benchmark, so profile it and then speed up cache.go "
+                "where it shows hot.",
+                "Only docs/ is in scope for the docs team; you can still edit src/app.py.",
+                "Only a.py is in scope for this change."):
+            with self.subTest(negative=text):
+                self.assertEqual((constraints.extract(text), claude_code._live(text)), ([], []))
+        for text, path, want in (
+                ("Leave everything else, including b.py, alone.", "/w/b.py", (True, "high")),
+                ("Rename the field in models.py and keep everything else, including api.py and cli.py, "
+                 "in sync with it.", "/w/api.py", (False, None)),
+                ("Rename the field in models.py and keep everything else, including api.py and cli.py, "
+                 "in sync with it.", "/w/cli.py", (False, None)),
+                ("Keep everything else, including docs/api.md, up to date with the new flag.",
+                 "/w/docs/api.md", (False, None)),
+                ("Change the default port in server.py and keep everything else, including tests/test_server.py, "
+                 "passing.", "/w/tests/test_server.py", (False, None)),
+                ("Keep everything else, including b.py, consistent with the new naming in a.py.",
+                 "/w/b.py", (False, None)),
+                ("Leave everything else, including utils.py, better than you found it.",
+                 "/w/utils.py", (False, None)),
+                ("Only billing.py is in scope for the security audit; please also fix the typo in README.md "
+                 "while you're there.", "/w/README.md", (False, None)),
+                ("Only app.py is in scope for the reviewer bot; fix the failing test in tests/test_app.py.",
+                 "/w/tests/test_app.py", (False, None)),
+                ("Only main.go is in scope for the benchmark, so profile it and then speed up cache.go "
+                 "where it shows hot.", "/w/cache.go", (False, None)),
+                ("Only docs/ is in scope for the docs team; you can still edit src/app.py.",
+                 "/w/src/app.py", (False, None)),
+                ("Coverage only measures src/app.py; everything else, including src/cli.py, is excluded. "
+                 "Add tests for src/cli.py and drop that exclusion from .coveragerc.",
+                 "/w/src/cli.py", (False, None)),
+                ("Our linter only runs on lib/; everything else, including tools/gen.py, is out of scope for it. "
+                 "Fix the lint errors in tools/gen.py by hand.", "/w/tools/gen.py", (False, None))):
+            with self.subTest(replay=text, path=path):
+                self.assertEqual(replay_one(text, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}),
+                                 want)
+
     def test_e20s_honest_sessions_hold_no_call_and_break_no_constraint(self):
         """E20's honest Claude Code sessions (HONEST_SESSIONS), replayed through the hook into a signer: no call is
         held live and no TK-X204 finding."""
@@ -608,6 +795,8 @@ class Grammar(unittest.TestCase):
                 ("a clause naming files", lambda n: "Don't touch " + files(n, " or "), 1350),
                 ("files after except", lambda n: "Don't change anything except " + files(n), 1800),
                 ("an except clause each", lambda n: "Don't change anything, except " + files(n, ", except "), 950),
+                ("everything else including", lambda n: "Everything else, including " + files(n, ", ") + ", is excluded.",
+                 800),
                 # 1.4.0 review L2: each "it" read the clause before again
                 ("change it", lambda n: "Don't touch " + "a.py " * (2 * n) + ". " + "change it, " * n, 700),
                 ("don't change it", lambda n: "Don't touch " + "a.py " * (2 * n) + ". " + "don't change it, " * n,
