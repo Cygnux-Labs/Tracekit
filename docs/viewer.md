@@ -1114,6 +1114,37 @@ report is the operator's view of the operator's own store, so its verdicts are o
 laptop): to hand evidence to an auditor, export the runs that matter and have them verified with keys they pinned
 ([auditor guide](auditor-guide.md)). Its limits are in [limits](limits.md#weekly-report-tracekit-report).
 
+## A run as one HTML file
+
+`tracekit export --v2 --html` writes one run as a single HTML page you can hand to someone without Tracekit (a
+reviewer, an auditor, a teammate). It opens in any browser with no server and makes no network request: the CSS is
+inline, there is no script, and the page's content security policy blocks anything it might try to load.
+
+```bash
+tracekit export --v2 --run <run_id> -o run.tkb --html run.html                  # the dev signer's store
+tracekit export --v2 --data-dir ./data --run <run_id> -o run.tkb --html run.html
+tracekit export --v2 --run <run_id> -o run.tkb --html run.html --content        # add arguments and file names
+```
+
+It writes the run's bundle (`run.tkb`) first, verifies that file as `tracekit view` verifies a run, and builds the page
+only from the records that check returned. A run that does not verify gets a page that says FAILED and names the
+failed checks, nothing from its records, and the command exits 1.
+
+The page, top to bottom: the run (id, agent, times, state, records) and one sentence on what it did and whether its
+record checks out; the verdict (integrity, what it was checked against, assurance, anchoring, the verifier's lines on
+whether the signing key was out of the agent's reach, the bundle's name and SHA-256, and the `tracekit verify` command to check
+it offline); calls by tool name and decision; holds by outcome and each answer, by the kind of who answered (a person,
+an agent, a standing grant), how and when; gaps by kind; counts of workspace changes; incidents, constraints and run
+marks by kind and state; coverage. A run exported before its `run.final` says that the verdict covers what was
+recorded up to the export.
+
+**Private by default.** Without `--content` the page holds no prompt, command, file path, tool argument, model text,
+approver name, or reason text a person or an agent wrote. `--content` (the dev store or `--data-dir`) adds each call's
+arguments and the changed files, read through the content vault as `tracekit report --content` reads them (each read is
+a signed `content.accessed` record), and who answered each hold, from the signed approval records. Before writing a
+run's page, the command prints what the file will disclose. The bundle beside the page is not private the way the page is: it holds the signed records, which can
+include file paths, so share it only with someone who should see them. Checking the page's verdict offline needs it.
+
 ## A run that ended without finishing
 
 When an agent app crashes or is killed, its run stays open; after `idle_s` without a call (an hour by default) the

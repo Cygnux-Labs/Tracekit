@@ -523,7 +523,7 @@ class DevSignerEndToEnd(unittest.TestCase):
             run.complete("c1")
         a = mock.Mock(run=run.run_id, run_set=False, dev=True, config=None, tenant="default", otel=False,
                       otel_endpoint=None, with_findings=False, json=True, data_dir=None,
-                      out=os.path.join(self.dir, "late.tkb"), deadline=time.monotonic())
+                      out=os.path.join(self.dir, "late.tkb"), deadline=time.monotonic(), html=None, content=False)
         start = time.monotonic()
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli._export_v2(a), 0)
