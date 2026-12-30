@@ -838,6 +838,7 @@ tracekit report --json > week.json                      # the same report as one
 tracekit report --share                                 # its counts alone, to post as a field report
 tracekit report --security                              # a separate page for a security reviewer
 tracekit report --data --content                        # per run: files changed, paths and hosts named
+tracekit report --sample                                # 5 runs worth reviewing, each with why; 1 of them at random
 ```
 
 When a hook kept what the agent did while the signer was down, the report says so under the gaps: `Signer outages: 2, 9 events in the hooks' accounts (1 failed its integrity check)` (`outages` in `--json`).
@@ -940,6 +941,102 @@ non-file, non-fetch tools; files a run read without a file tool.
 Without `--content`, the fetch line reads `1 fetch call; hosts kept
 privately (pass --content with the dev store or --data-dir to read them)`, and
 no `content.accessed` record is added.
+
+**Runs worth reviewing (`--sample [N]`).** This separate page picks N runs (default 5) of the window's runs that
+verify, for a person to open and read: one in five is drawn at random, and at least one once N is 2 or more; the rest
+are picked for a reason. Each run comes with why and the command that opens it (`tracekit postmortem RUN`, with the
+report's store options). Every reason is read from the signed records in the window; it reads no call content, so it
+adds no `content.accessed` record, and `--sample --content` is refused, as is `--seed` without `--sample`. The reasons
+take the slots in this order:
+
+| Order | Reason | Read from | Ranked by |
+|---|---|---|---|
+| 1 | data seen leaving the machine | `effect.observed` hosts an egress observer or kernel sensor reported; then calls that ran under a rule the policy labels `egress` (asked, not seen) | seen before asked; bytes out, then hosts; then asked calls |
+| 2 | a held call an agent approver answered first | the hold's first `approval`, with `approver_kind: agent` (a shadow `approval.suggested` doesn't count) | approvals, then answers |
+| 3 | gaps | `capture.gap` and `reconcile.*`, as the Gaps section counts them | count |
+| 4 | findings | the `review` findings of a verified findings run about the run (`tracekit analyze --v2`) | high, then medium, then low |
+| 5 | the most file changes | the hook's `workspace.effect` reports, as Work done counts them | one run: the most |
+| 6 | the longest | the run's first call record to its last (`policy.decision`, `tool.result`) | one run: the longest |
+| 7 | the most tokens, or cost with `--prices` | model turns with usage, as Work done counts them | one run: the most |
+
+The reason slots are filled in rounds: each round goes down the table, and each reason takes its highest-ranked run not
+picked yet, until the slots are full; a slot no reason fills is drawn at random too. A run is picked once and lists its
+other reasons (`also:`), and the runs with a reason that weren't picked are listed after the picks (the first five;
+`--json` has them all). The random part draws from every run not picked, flagged or not. A findings run is not a
+candidate: its findings count for the run it analyzes, when both are in the window. A run that fails, isn't covered by a checkpoint yet or couldn't
+be checked is never picked; it is listed under Integrity, as in the default report.
+
+Ties and the random draw go by each run's key, the SHA-256 of `tracekit-sample\n{seed}\n{tenant}\n{run_id}`, never by
+run id (the client that registers a run can choose it) or by the order the store is read in. The seed is drawn with
+`secrets` each time and printed, and the `Same pick:` line repeats the pick with `--seed` and the window in whole UTC
+seconds (under `--sample` both bounds are cut to the second before the store is read, so records of the current second
+wait for the next report). `inputs` is a digest of the candidates and what each was measured at: the same seed and the
+same inputs give the same pick, and a run a checkpoint newly covers, or findings signed since, change them.
+`--json --sample` adds a `sample` object: `n`, `seed`, `inputs`, `picked` (each with `picked_by` and its `reasons`),
+`not_picked` and the counts its last lines give.
+
+What it measures, and what it can't show:
+
+- **The longest** is from a run's first call to its last, so a run the signer closed for being idle doesn't win for the
+  time it sat idle. FLEET's duration (and [a run's usual range](#a-runs-usual-range)) measures from the run's first signed
+  record to its last, so the two can differ.
+- **Findings** are only those a findings run already signed: the sample never runs the analyzer, which would read the
+  content vault. A run nobody analysed is counted as unanalysed, not clean.
+- **Data seen leaving the machine** needs an egress observer or a kernel sensor on the run; elsewhere a run can only
+  have asked (a call labelled `egress` ran), and a call decided under a policy the report can't read isn't placed.
+- **Cost** is not stored: tokens come from model turns that carried usage, and cost only from a `--prices` table.
+  Without one it ranks by tokens and says so.
+
+From a scratch store of nine runs: `scripts/viewer_qa/gen.py base`'s five (one of them, tamper-target, with a record
+edited afterwards), the findings run `tracekit analyze --v2` signed about its Claude Code-style run, and three added in
+process (a held call an agent approver approved; 14 file changes with three model turns; a fetch an egress observer
+saw), read with `--data-dir`:
+
+```text
+Runs worth reviewing: 2026-12-04 11:26 UTC to 2026-12-11 11:26 UTC
+Source: DIR/data/store
+
+Picked 5 of 7 candidates (the runs that verify, findings runs apart): 4 for a reason, 1 at random (seed 3834010022, inputs f4e63402ba47)
+
+1. fetcher  run 006f8521145ef7ced72634dab8a2824b
+   data seen leaving the machine: pypi.org, 812 bytes out (reported by an egress observer)
+   open: tracekit postmortem 006f8521145ef7ced72634dab8a2824b --data-dir DIR/data
+2. release-bot  run 5fb67d7ed724681d23fe232a59249980
+   an agent approver, token:reviewer (attested), gave the first answer to 1 held call: approved 1
+   open: tracekit postmortem 5fb67d7ed724681d23fe232a59249980 --data-dir DIR/data
+3. editor  run 454b522bbdf1324cbcd8684b58d6c53e
+   3 gaps (signed records that something may be missing): reconcile.fabricated 3
+   also: the most file changes in the window: 14 (the hook's report); the most tokens in the window: 129,000 tokens (no --prices: tokens, not cost)
+   open: tracekit postmortem 454b522bbdf1324cbcd8684b58d6c53e --data-dir DIR/data
+4. claude-code  run 857c06c478e6613e14f4cc09be314d0a
+   3 signed findings (tracekit analyze --v2): 2 high, 1 low (TK-X208, TK-X211, TK-X201)
+   also: 1 call labelled egress ran (asked: no observer or sensor reported a host for it); the longest in the window: its calls spanned under 1 s
+   open: tracekit postmortem 857c06c478e6613e14f4cc09be314d0a --data-dir DIR/data
+5. gap-agent  run 41e810713e2a4313be845c1bebb3203e
+   at random
+   also: 1 call labelled egress ran (asked: no observer or sensor reported a host for it); 2 gaps (signed records that something may be missing): client_counter_gap 1, tailer_lost 1
+   open: tracekit postmortem 41e810713e2a4313be845c1bebb3203e --data-dir DIR/data
+
+Not picked, with a reason:
+  support-agent  run 19160c2f20460ac7acba0f4a851b6216: 1 call labelled egress ran (asked: no observer or sensor reported a host for it); 1 gap (signed records that something may be missing): tailer_lost 1
+
+What this can't show:
+  findings: 1 of 7 analysed (tracekit analyze --v2 signed them); 6 unanalysed, not clean; findings runs (1) aren't candidates: theirs count for the run each analyzes
+  data seen leaving the machine: only where an egress observer or sensor reported a host (1 of 7); elsewhere only calls labelled egress, asked and not seen
+  tokens: only where a model turn carried usage (1 of 7); no cost without --prices
+  longest: first call to last call, not FLEET's first record to last
+
+Integrity: the store FAILED; 8 of 9 runs verify (assurance: dev)
+  FAILED   the store: 1 record edited (a record's hash doesn't match its event): each run holding one is listed FAILED
+  open     run 0af3466c81fed4c3c25d39f200d8e8cf (still-running): verified to its latest checkpoint
+  FAILED   run 2a52b78dfad8fccee080a9c778985685 (tamper-target): record 2 was edited in the store (its hash doesn't match its event): listed whatever its tenant and times
+  a run that doesn't verify is listed, not counted
+
+Same pick: tracekit report --data-dir DIR/data --since 2026-12-04T11:26:38Z --until 2026-12-11T11:26:38Z --sample 5 --seed 3834010022
+  (while inputs are still f4e63402ba47: a run a checkpoint newly covers, or findings signed since, change them)
+```
+
+The exit code is 1 there, as for the default report, because a record of the store fails its check.
 
 It takes the viewer's store options (`--dev`, the default; `--config`; `--data-dir`; `--log-vkey`) and needs the same
 access to the store. A `--since` that isn't before `--until` (by default, now), or a time no date can

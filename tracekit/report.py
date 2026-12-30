@@ -5,7 +5,8 @@ For "what did our coding agents do this week?": the runs with a record in the wi
 tool calls by decision; work done (files, pushes, commits, tests, builds, tokens and optional cost); the holds, who
 answered them and the longest wait; the denies and flags by rule, each with up
 to two example calls; the gaps by kind; and whether each run verifies. --security prints a separate page for a
-security reviewer. --data prints the files changed, paths file tools named and hosts observed or named, per run. With
+security reviewer. --data prints the files changed, paths file tools named and hosts observed or named, per run.
+--sample [N] picks N runs worth reviewing, each with why, and a few at random (sample.py). With
 --content, it reads work-done commands
 from the dev signer's vault, or opens a same-user signer over --data-dir; each read adds a signed content.accessed
 record. Without --content it does not read work-done commands. --prices adds model cost from tracekit cost's price
@@ -25,7 +26,7 @@ report (docs/field-reports.md), and reads no content.
 
     tracekit report [--dev | --config signer.yaml | --data-dir DIR] [--log-vkey VKEY] [--since 7d|24h|DATE]
                     [--until DATE] [--tenant T] [--content] [--prices FILE] [--json]
-                    [--data | --security | --share]
+                    [--data | --sample [N] | --security | --share] [--seed S]
 
 --json --share is refused.
 """
@@ -1036,12 +1037,14 @@ def verify_store(cfg, vkeys, select, on_verified=None, say=None):
 
 
 def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None, notes=(), prices=None,
-          prices_source=None, work_content=False, security=False, data=False, data_content=False):
+          prices_source=None, work_content=False, security=False, data=False, data_content=False,
+          sample=None):
     """The report (what --json prints) of the runs of config `cfg`'s store with a record in [since, until), seconds since
     the epoch, of `tenant` or of every tenant. `content(run_id, records)`: the retained arguments of those decisions
     ({run_seq: args}), view.dev_content_source's. `say(text)`: told how many runs are checked before the checks.
     `work_content`: add shell decisions to those read through `content`; without it, only example calls are read.
-    `data`: add the --data object; `data_content`: read its private paths and call arguments.
+    `data`: add the --data object; `data_content`: read its private paths and call arguments. `sample`: a list, when
+    given, gets each verified run's measures, what --sample picks by (sample.measures).
     `notes`: lines the report shows as they are, such as why its calls show no arguments (the list that
     view.dev_content_source's `say` adds to while the report is built)."""
     vkeys, note = view.store_trust(cfg, log_vkey)
@@ -1100,6 +1103,9 @@ def build(cfg, since, until, tenant=None, log_vkey=None, content=None, say=None,
                    gaps=sum(rv["gaps"].values()))
         held, held_waits = _tally(key, mine, tr, rules, unread)
         waits.extend(held_waits)
+        if sample is not None:
+            from . import sample as sampling   # here: it imports this module
+            sample.append(sampling.measures(row, key, records, mine, held_waits, tr, prices))
         if security:
             _security_tally(key, mine, policy_calls, policy_runs, observed_runs)
         _hold_rules(tr, rules, mine, held_waits, outcomes)
@@ -2112,11 +2118,21 @@ def main(argv=None):
     o.add_argument("--data", action="store_true", help="print per run the files changed (the hook's report), paths "
                    "and hosts the agent's tools named (asked, not seen; names with --content), and hosts an observer "
                    "saw; never contents or command arguments")
+    o.add_argument("--sample", nargs="?", const=5, type=int, metavar="N", help="pick N runs worth reviewing (default "
+                   "5), each with why and the command that opens it, and one in five at random; reads no call content")
+    ap.add_argument("--seed", type=int, help="with --sample: the seed of its random part, 0 to 2^64-1 (default: drawn "
+                                             "each time, and printed)")
     a = ap.parse_args(argv)
     if a.json and a.share:
         ap.error("argument --share: not allowed with argument --json")
     if a.security and a.content:
         ap.error("--security reads no call content: drop --content")
+    if a.sample is not None and a.sample < 1:
+        ap.error("--sample takes N of 1 or more")
+    if a.sample and a.content:
+        ap.error("--sample reads no call content: drop --content")
+    if a.seed is not None and (a.sample is None or not 0 <= a.seed < 2 ** 64):
+        ap.error("--seed is for --sample, from 0 to 2^64-1")
     if a.content and a.config:
         ap.error("--content is for the dev store or --data-dir")
     if a.since >= (time.time() if a.until is None else a.until):
@@ -2131,7 +2147,7 @@ def main(argv=None):
         cfg = store_config(a.config, a.data_dir)
         dev, notes = not (a.config or a.data_dir), []
         content, allowed = None, True
-        if not (a.share or a.security or a.data and not a.content):
+        if not (a.share or a.security or a.sample or a.data and not a.content):
             if dev:
                 content = view.dev_content_source("tracekit report", running, notes.append)
             elif a.content:
@@ -2142,13 +2158,19 @@ def main(argv=None):
         if a.content and a.data and content is None:
             why = "its source could not be opened" if allowed else "the store failed its check"
             notes.append(f"content was requested, but {why}; their arguments could not be read")
-        rep = build(cfg, a.since, time.time() if a.until is None else a.until,
+        until, measured = time.time() if a.until is None else a.until, [] if a.sample else None
+        if a.sample:   # whole seconds, as its "Same pick" line spells the window
+            a.since, until = math.floor(a.since), math.floor(until)
+        rep = build(cfg, a.since, until,
                     # --share shows no call, so it reads none: each read is a signed content.accessed record
                     tenant=a.tenant, log_vkey=a.log_vkey, content=content,
                     say=lambda s: print(f"tracekit report: {s}", file=sys.stderr, flush=True), notes=notes,
                     prices=prices, prices_source=a.prices and os.path.basename(a.prices),
                     work_content=a.content and not a.security and not a.data, security=a.security,
-                    data=a.data, data_content=a.data and a.content)
+                    data=a.data, data_content=a.data and a.content, sample=measured)
+        if a.sample:
+            from . import sample as sampling
+            rep["sample"] = sampling.pick(measured, a.sample, a.seed)
     except (OSError, ValueError, StorageCorrupt, StorageUnavailable) as e:
         print(f"tracekit report: {e}", file=sys.stderr)
         return 1
@@ -2161,6 +2183,7 @@ def main(argv=None):
         rep["security"]["machine"] = machine_security(a.config, a.data_dir)
     print(json.dumps(rep, indent=2) if a.json else share(rep) if a.share else
           security_text(rep, a.config, a.data_dir) if a.security else data_text(rep) if a.data else
+          sampling.text(rep, a.config, a.data_dir, a.log_vkey, a.prices) if a.sample else
           text(rep, a.config, a.data_dir, a.content))
     # as tracekit verify: 1 when the store or a run fails, or a run couldn't be checked
     return int(rep["store"]["verdict"] != "verified" or any(x["verdict"] in ("failed", "error") for x in rep["runs"]))

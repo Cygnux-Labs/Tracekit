@@ -2565,7 +2565,7 @@ class SecurityPage(unittest.TestCase):
         self.assertIn("security", json.loads(out.getvalue()))
 
     def test_module_usage_documents_json_security_and_json_share_exception(self):
-        self.assertIn("[--data | --security | --share]", weekly.__doc__)
+        self.assertIn("[--data | --sample [N] | --security | --share]", weekly.__doc__)
         self.assertIn("--json --share is refused", weekly.__doc__)
 
 
