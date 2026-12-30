@@ -2966,11 +2966,34 @@ class CrushTools(unittest.TestCase):
         self.assertEqual((download["verdict"], download["rule_ids"]), (write["verdict"], write["rule_ids"]))
 
 
+class PowerShellShellDetection(unittest.TestCase):
+    def test_codex_and_gemini_shells_route_explicit_powershell_lines_once(self):
+        cases = (("codex", "shell", "Get-Content README.md"),
+                 ("gemini", "run_shell_command", r"Remove-Item -Recurse $env:USERPROFILE"))
+        for harness, name, command in cases:
+            with self.subTest(harness=harness, command=command):
+                self.assertEqual(agent_hooks.tool(harness, name, {"command": command}),
+                                 ("PowerShell", {"command": command}))
+        for harness, name in (("codex", "shell"), ("gemini", "run_shell_command")):
+            with self.subTest(harness=harness, command="git push origin main"):
+                self.assertEqual(agent_hooks.tool(harness, name, {"command": "git push origin main"})[0], "Bash")
+        ordinary = ("echo '$env:USERPROFILE'", "echo 'sample; Get-Content README.md'", "npm install --recurse",
+                    r"echo \$env:USERPROFILE")
+        for command in ordinary:
+            with self.subTest(harness="codex", command=command):
+                self.assertEqual(agent_hooks.tool("codex", "shell", {"command": command})[0], "Bash")
+        for harness, name, command in (("codex", "shell", "rm -Recurse ~/.aws"),
+                                       ("gemini", "run_shell_command", "cat -LiteralPath ~/.aws/credentials")):
+            with self.subTest(harness=harness, command=command):
+                self.assertEqual(agent_hooks.tool(harness, name, {"command": command})[0], "PowerShell")
+
+
 class KiroTools(unittest.TestCase):
     def test_tools_map_onto_the_policy_vocabulary_on_the_path_each_reads(self):
         # as Kiro CLI 3.3.0 sends them (tests/data/harness/kiro.json); execute_bash, Linux's and macOS's shell, is built
         for name, ti, want, path in (
-                ("execute_bash", {"command": "ls"}, "Bash", None), ("execute_pwsh", {"command": "dir"}, "Bash", None),
+                ("execute_bash", {"command": "ls"}, "Bash", None),
+                ("execute_pwsh", {"command": "dir"}, "PowerShell", None),
                 ("read_file", {"path": "/w/a"}, "Read", "/w/a"),
                 ("fs_write", {"path": "/w/a", "text": "x"}, "Write", "/w/a"),
                 ("fs_append", {"path": "/w/a", "text": "x"}, "Write", "/w/a"),

@@ -34,15 +34,16 @@ RUN_LABELS = ("secrets_access", "untrusted_content")
 LABELS_FIELD = "labels"
 MAX_REMEDY = 200   # characters: one sentence the agent and the person read with the decision
 # the rule ids the engine and the signer give a decision themselves (and TK-APPROVAL-*): a rule can't pass for one
-RESERVED_IDS = {"TK-UNKNOWN-TOOL", "TK-SQL-PARSE", "TK-SHELL-PARSE", "TK-SOURCE-PARSE", "TK-OVERSIZE", "TK-ENGINE-ERROR",
-                "TK-ARGS-INVALID", "TK-CONSTRAINT", "TK-HOLD", "TK-QUARANTINE", "TK-LIMIT-SUM", "TK-APPROVED", "TK-A2A-NAME",
-                "TK-GRANT",
+RESERVED_IDS = {"TK-UNKNOWN-TOOL", "TK-SQL-PARSE", "TK-SHELL-PARSE", "TK-PS-UNREAD", "TK-SOURCE-PARSE", "TK-OVERSIZE",
+                "TK-ENGINE-ERROR", "TK-ARGS-INVALID", "TK-CONSTRAINT", "TK-HOLD", "TK-QUARANTINE", "TK-LIMIT-SUM",
+                "TK-APPROVED", "TK-A2A-NAME", "TK-GRANT",
                 "TK-HOOK-BLOCKED",   # tracekit audit's id for a call an agent's hook denies before the policy
                 privacy.HIDDEN_CODE}
 # a plain reason for each reserved id the engine or signer gives itself that ENGINE_REASONS has none for: what a notice
 # or a viewer tells a person when its rule id names one (a test keeps every reserved id worded)
 RESERVED_REASONS = {
     "TK-UNKNOWN-TOOL": "a tool the policy does not map", "TK-OVERSIZE": "arguments too large to check",
+    "TK-PS-UNREAD": "a PowerShell command the reader cannot safely understand; the pack's unknown-tool decision applies",
     "TK-ENGINE-ERROR": "the policy engine failed on these arguments, so the call was denied",
     "TK-ARGS-INVALID": "arguments the signer could not read, so it refused the call",
     "TK-LIMIT-SUM": "a sum limit counts this call and its amount could not be read",
@@ -95,7 +96,7 @@ ENGINE_REASONS = {"TK-A2A-NAME": {
                            "workdir": {"reason": "its arguments name more than one working directory, or one that "
                                                  "isn't text",
                                        "remedy": "Name one working directory, as text."},
-                           "foreign": {"reason": "a shell the policy doesn't read (fish, PowerShell …) runs text",
+                           "foreign": {"reason": "a shell the policy doesn't read (fish, nu, xonsh …) runs text",
                                        "remedy": "Run the commands with bash or sh."},
                            "readings": {"reason": "a command's expansions combine in more ways than the policy reads",
                                         "remedy": "Write the word plainly, or give its variables their values earlier on "
@@ -124,6 +125,42 @@ ENGINE_REASONS = {"TK-A2A-NAME": {
                                                 "are read."}}},
     "TK-SQL-PARSE": {"reason": "the policy can't read this SQL",
                      "remedy": "Close the quote or comment so the policy can read it."},
+    # #1194: unread PowerShell gets the pack's unknown-tool floor, and its fixed cause tells the user what was unread
+    "TK-PS-UNREAD": {"reason": "the policy can't read what this PowerShell command runs",
+                     "remedy": "Name the command and its arguments plainly (`Get-Content file`), or run it in bash.",
+                     "causes": {
+                         "syntax": {"reason": "its PowerShell syntax isn't one the reader knows",
+                                    "remedy": "Write the command and its arguments plainly."},
+                         "script_block": {"reason": "a { } script block runs code the reader doesn't follow",
+                                          "remedy": "Run each command on the line, named plainly."},
+                         "invoke_expression": {"reason": "iex or Invoke-Expression runs text it builds",
+                                               "remedy": "Run the command itself, named plainly."},
+                         "computed_call": {"reason": "it runs a program or a pipeline input it computes",
+                                           "remedy": "Name the program and its arguments plainly."},
+                         "subexpression": {"reason": "a $( ) or another expression it doesn't evaluate",
+                                           "remedy": "Write the value out, or run the command plainly."},
+                         "variable_command": {"reason": "its program is a variable",
+                                              "remedy": "Name the program itself."},
+                         "encoded_command": {"reason": "it passes code encoded (-EncodedCommand)",
+                                             "remedy": "Write the commands out plainly."},
+                         "unknown_cmdlet": {"reason": "a command the reader doesn't know",
+                                            "remedy": "Use one the reader knows, or run it in bash."},
+                         "unknown_parameter": {"reason": "a parameter the reader doesn't know",
+                                               "remedy": "Use the parameters the reader knows, or run it in bash."},
+                         "ambiguous_parameter": {"reason": "a parameter prefix names more than one parameter",
+                                                 "remedy": "Spell the parameter out."},
+                         "command_path": {"reason": "its program is named by a path",
+                                          "remedy": "Name the program itself."},
+                         "unresolved_path": {"reason": "a path holds a variable the reader doesn't know",
+                                             "remedy": "Write the path plainly, or use $HOME or $env:USERPROFILE."},
+                         "splatting": {"reason": "it passes arguments in a variable or a splat",
+                                       "remedy": "Write the arguments out."},
+                         "here_string": {"reason": "a here-string holds text the reader doesn't follow",
+                                         "remedy": "Write the text as a plain string."},
+                         "stop_parsing": {"reason": "it stops parsing the rest of the line (--%)",
+                                          "remedy": "Write the command and its arguments plainly."},
+                         "foreign_shell": {"reason": "it starts another shell the reader doesn't follow",
+                                           "remedy": "Run the commands with bash or sh."}}},
     "TK-SOURCE-PARSE": {"reason": "the policy can't read what this Python cell or delivery runs",
                         "remedy": "Name each browser helper or shell command as a plain call with literal text."},
     # a held call whose approver's copy would hide more than a clean value (privacy.approver_copy): denied, as no

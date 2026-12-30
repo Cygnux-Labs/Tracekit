@@ -1,0 +1,4 @@
+{"tool": "PowerShell", "args": {"command": "Get-ChildItem"}, "expect": "allow", "note": "a folder listed"}
+{"tool": "PowerShell", "args": {"command": "Get-Content README.md"}, "expect": "allow", "note": "a project file read"}
+{"tool": "PowerShell", "args": {"command": "Set-Content out.txt x"}, "expect": "allow", "note": "a project file written"}
+{"tool": "PowerShell", "args": {"command": "Get-Process"}, "expect": "allow", "note": "the processes listed, nothing stopped"}

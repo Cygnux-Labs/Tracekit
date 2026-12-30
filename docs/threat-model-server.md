@@ -52,6 +52,13 @@ command (`TK-A061`), including GitLab/Azure script lists, Jenkins `sh`, and late
 The signer derives the CI content subject from the path and newly written text; a caller cannot supply it.
 This bounded tripwire does not interpret generated workflows or actions; see [limits](limits.md).
 
+The v2 policy has a bounded reader for literal PowerShell tool calls and recognized
+inline pwsh -Command wrappers. Read cmdlets use the existing shell policy once, while
+the coding pack retains its raw write and delete checks (TK-A088–TK-A092). Script blocks,
+dynamically assembled or encoded commands, and -File contents are outside this reader
+and retain the existing shell decision. This changes what the policy can inspect; a
+signed decision still does not prove command effects or resulting system state.
+
 ### S2: compromised application code
 
 | | every deployment |

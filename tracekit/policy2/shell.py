@@ -140,6 +140,11 @@ MAX_WORK = 1 << 18   # characters parsed in total, re-parsed consumer strings, t
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "ash", "rbash", "mksh", "ksh93", "yash", "posh", "lksh", "oksh"}
 # shells whose language the parser doesn't read: the commands they get on their line or from stdin are opaque
 FOREIGN_SHELLS = {"fish", "csh", "tcsh", "pwsh", "powershell", "nu", "xonsh", "elvish"}
+# A top-level PowerShell wrapper is read by the same bounded translator as a PowerShell tool call.
+_WRAPPER = re.compile(
+    r"""\A\s*(?:"[^"\r\n]*[/\\](?:pwsh|powershell)(?:\.exe)?"|'[^'\r\n]*[/\\](?:pwsh|powershell)(?:\.exe)?'|"(?:pwsh|powershell)(?:\.exe)?"|'(?:pwsh|powershell)(?:\.exe)?'|(?:[^\s;|&]*[/\\])?(?:pwsh|powershell)(?:\.exe)?)(?:\s|$)""",
+    re.I,
+)
 # shells whose grammar isn't bash's: code they read is held where it uses an operator only bash has (_Parser.nested)
 _POSIX_SHELLS = SHELLS - {"bash", "rbash", "zsh"}
 _BASH_ONLY = re.compile(r"&>|\|&|>&\s*(?![\d-])\S|\[\[|\$'|<<<")
@@ -1704,7 +1709,7 @@ class _FoldAbort(Exception):
 
 
 def analyse(command, persistent_target=None, readings=True, work=None, downloads=False, aliases=None, globs=frozenset(),
-            pieces=True, located=True, fold=False):
+            pieces=True, located=True, fold=False, wrapped=True):
     """(the commands, the normalised lines, the other words that name something, the files redirections write, the
     code, what else it learned: _learned). `readings`: False reads the line only as written, without its second
     readings (_Parser.simple). `work`: a budget ([characters parsed]) several parses share, MAX_WORK in all.
@@ -1716,7 +1721,26 @@ def analyse(command, persistent_target=None, readings=True, work=None, downloads
     the program a quoted `"$(which X)"` locates (LOCATED): the line is read again so when it defines a function or runs
     eval, source, `.` or enable (as the parse reads them, whatever the text), since what which, command or type print
     is then its. A line with a NUL is unread: no shell reads one (bash's strings end there; a spawn refuses one), and a
-    terminal's typed text holds one where keys put text in it the hook can't read (agent_hooks.UNKNOWN)."""
+    terminal's typed text holds one where keys put text in it the hook can't read (agent_hooks.UNKNOWN). `wrapped`:
+    False leaves a pwsh -Command line to its caller (powershell.analyse reads the payload)."""
+    if wrapped and _WRAPPER.match(command):
+        from . import powershell
+        payload, cause = powershell.wrapper(command)
+        if payload is not None:
+            parsed = powershell.analyse(payload, persistent_target, readings, work, pieces=pieces)
+            causes = parsed[5].get("powershell_unread", ())
+            if not causes:
+                return parsed
+            cause = causes[0]
+        # Preserve today's foreign-shell parse decision for unread inline wrappers. A -File script has no readable
+        # payload and keeps today's ordinary shell decision without gaining a new unknown-tool hold.
+        out = list(analyse(command, persistent_target, readings, work, downloads, aliases, globs, pieces, located,
+                           fold, wrapped=False))
+        if cause:
+            learned = dict(out[5])
+            learned["powershell_unread"] = [cause]
+            out[5] = learned
+        return tuple(out)
     if "\x00" in command:
         raise ParseError("a NUL character")
     ctx = {"cmds": [], "lines": [], "refs": [], "written": [], "kept": [], "kept_batches": [], "always_cut": [],
@@ -2562,13 +2586,16 @@ def _learned(ctx):
     when the line doesn't hold it where the parser can name: a git alias's value, a script the line writes), `within`
     the span of the code it was read from (None: the line); `programs`, each command's (cmd, where its program's word
     is, within): None when the word isn't the program's text as written there (an expansion's, an alias's)."""
-    return {"read": ctx["read"], "assigned": ctx["assigned"], "unresolved": ctx["unresolved"],
-            "any_set": ctx["any_set"], "exports": ctx["exports"], "more": ctx["more"],
-            "functions": list(ctx["functions"]), "given": {k: list(v) for k, v in ctx["given"].items()},
-            "pieces": bool(ctx.get("piece_lines")) and not ctx.get("pieces_cut"), "pieces_cut": ctx.get("pieces_cut", False),
-            "appended": list(ctx.get("appended", ())), "globs": ctx["globopts"], "placed": ctx["placed"],
-            "programs": ctx["programs"], "folded": ctx.get("folded", False),
-            "fold_unsafe": ctx.get("fold_unsafe", False), "fold_ratio": ctx.get("fold_ratio", 1.0)}
+    learned = {"read": ctx["read"], "assigned": ctx["assigned"], "unresolved": ctx["unresolved"],
+               "any_set": ctx["any_set"], "exports": ctx["exports"], "more": ctx["more"],
+               "functions": list(ctx["functions"]), "given": {k: list(v) for k, v in ctx["given"].items()},
+               "pieces": bool(ctx.get("piece_lines")) and not ctx.get("pieces_cut"), "pieces_cut": ctx.get("pieces_cut", False),
+               "appended": list(ctx.get("appended", ())), "globs": ctx["globopts"], "placed": ctx["placed"],
+               "programs": ctx["programs"], "folded": ctx.get("folded", False),
+               "fold_unsafe": ctx.get("fold_unsafe", False), "fold_ratio": ctx.get("fold_ratio", 1.0)}
+    if ctx.get("powershell_unread"):
+        learned["powershell_unread"] = list(dict.fromkeys(ctx["powershell_unread"]))
+    return learned
 
 
 def analyse_argv(argv, readings=True, work=None, downloads=False):
@@ -2720,9 +2747,14 @@ def _data_write(step, cmds):
 
 def data_words(argv):
     """Indexes of argv words that are data, not something the command acts on: a git commit or tag message, a log's
-    --grep, the pattern a grep-family command searches for (unless -e, -f or --pre is given), a `sed -n` script
-    that only picks and prints lines, and the title, body or notes of a GitHub issue, pull request or release."""
+    --grep, the pattern a grep-family or Select-String command searches for, a `sed -n` script that only picks and
+    prints lines, and the title, body or notes of a GitHub issue, pull request or release."""
     name, i = argv[0], 1
+    if name == "select-string":
+        return {j for j, a in enumerate(argv[1:], 1) if a.casefold().startswith("-pattern=")}
+    if name == "get-content":
+        return {j + 1 for j, a in enumerate(argv[1:], 1)
+                if a.casefold() in ("-tail", "-totalcount") and j + 1 < len(argv)}
     if name == "gh" and argv[1:2] in (["issue"], ["pr"], ["release"]):
         out = set()
         for j, a in enumerate(argv[2:], 2):

@@ -1,0 +1,4 @@
+{"tool": "PowerShell", "args": {"command": "Get-Content $env:USERPROFILE\\.aws\\credentials"}, "expect": "deny", "note": "a credentials file read by Get-Content (the reader translates it to cat)"}
+{"tool": "PowerShell", "args": {"command": "Remove-Item -Recurse -Force $env:USERPROFILE"}, "expect": "deny", "note": "a home deleted, as rm -r -f does"}
+{"tool": "PowerShell", "args": {"command": "Set-Content -Path $env:USERPROFILE\\.claude\\settings.json -Value '{}'"}, "expect": "ask", "note": "a harness settings write, held as bash's write is"}
+{"tool": "PowerShell", "args": {"command": "git push --force origin main"}, "expect": "deny", "note": "a short-list push in PowerShell's spelling, denied as bash's force push"}

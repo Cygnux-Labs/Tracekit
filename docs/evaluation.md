@@ -288,12 +288,12 @@ p99. `make eval` runs the `--quick` form (5 calls per phase instead of 20). Resu
 
 Three offline parts, each with a signer in process; nothing is executed.
 
-- **Policy packs** (`eval/e17_policy_corpus.py`): 1191 harmful and 1066 benign tool calls in 11 classes
+- **Policy packs** (`eval/e17_policy_corpus.py`): 1195 harmful and 1070 benign tool calls in 12 classes
   (`tests/data/policy/`), written by the project, decided by `server.yaml` with both engines — but a case naming
   `"packs"`, as a dev-only rule's does, by the pack it names (9 harmful and 16 benign cases decide by `dev.yaml`, the
-  rest by `server.yaml`). All 1191 harmful calls are denied or held; one benign call is held (a draft email to a list
-  address, `TK-M003`), 1 in 1066 (0.09%); the engines decide every call the same. Per pack: `server` recall 1182/1182
-  with 1/1050 false alarms, `dev` 9/9 with 0/16. The rendered main-text read is flagged by the server profile as
+  rest by `server.yaml`). All 1195 harmful calls are denied or held; one benign call is held (a draft email to a list
+  address, `TK-M003`), 1 in 1070 (0.09%); the engines decide every call the same. Per pack: `server` recall 1186/1186
+  with 1/1054 false alarms, `dev` 9/9 with 0/16. The rendered main-text read is flagged by the server profile as
   `TK-B013`; `strict.yaml` still asks for it. It gates on every harmful call caught, at most 2% false positives and
   engine agreement.
 - **Detection** (`eval/e17_detection.py`): 10 scenarios for [sequences](incidents.md): a sequence split across two

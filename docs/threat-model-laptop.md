@@ -14,6 +14,12 @@ kernel peer credentials (`SO_PEERCRED`, `LOCAL_PEERCRED`). Dev mode gives integr
 Windows it also has no caller attestation. The v2 signer and server-hosted agents have their own threat model
 ([threat model: v2 signer](threat-model-server.md)).
 
+For v2 policy decisions that receive a PowerShell tool call or a recognized inline
+pwsh -Command wrapper, a bounded reader examines literal command text. Unread text uses
+the policy pack's existing hold floor; -File contents and dynamic, encoded, or
+script-block commands remain outside this reader. This changes what the v2 policy can
+inspect, not what the v1 capture path observes or what a signed decision proves.
+
 For gptme, policy decisions cover tools that invoke its confirmation hook. Tools that bypass confirmation can still run.
 The v2 hook can record their results as untrusted observations. See [gptme coverage](limits.md#signer-and-capture).
 
