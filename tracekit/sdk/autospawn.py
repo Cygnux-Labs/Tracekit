@@ -320,6 +320,8 @@ def _ensure(d, wait, timeout, start_wait=START_WAIT_S):
         log = os.path.join(d, LOG)
         if p is not None and p.poll() is None:
             raise Hung(f"a dev signer (pid {p.pid}) was still starting after {timeout}s; see {log}")
+        if p is None and (pid := _starting_pid(d)) is not None:   # another's start (a hook's first ensure spawned it)
+            raise Hung(f"a dev signer (pid {pid}) was still starting when this wait ended; see {log}")
         raise Hung(f"a dev signer (pid {_pid(d)}) holds {lock} but does not answer; see {log}")
     raise SignerUnavailable(f"the dev signer did not start ({_last_line(os.path.join(d, LOG))}); see "
                             f"{os.path.join(d, LOG)}")
@@ -331,6 +333,14 @@ def _starting(d):
     (serve_dev)."""
     tail = _tail(os.path.join(d, LOG)) or ""
     return _held(os.path.join(d, LOCK)) and tail.rfind("STARTING pid ") > tail.rfind("SERVING pid ")
+
+
+def _starting_pid(d):
+    """The pid the dev signer of runtime dir `d` logged on STARTING while it is still starting (_starting); else None."""
+    if not _starting(d):
+        return None
+    line = (_tail(os.path.join(d, LOG)) or "").rpartition("STARTING pid ")[2].split(maxsplit=1)
+    return int(line[0]) if line and line[0].isdigit() else None
 
 
 def _tail(path, size=4096):
