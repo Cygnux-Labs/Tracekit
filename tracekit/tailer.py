@@ -435,6 +435,15 @@ def tail(run, path, uid, until=None, wait=None, status=None, offsets=None, diges
                 _tell(run, main, cur, x)
             except (RPCError, SignerUnavailable):   # final by now: nothing takes it
                 pass
+        try:   # lines written before the run ended that it never took: said, not dropped without a word (#1394)
+            for t in ts.values():
+                left = os.fstat(t.f.fileno()).st_size - t.off if t.f is not None else 0
+                if left > 0:
+                    _tell(run, main, t, Lost(
+                        f"the run ended before the tailer read the last {left} bytes of the transcript: they are not "
+                        "in this run's record; read the transcript itself for them"))
+        except (RPCError, SignerUnavailable, OSError):   # final by now, or the file can't be checked
+            pass
     except SignerUnavailable:
         raise
     except Exception as e:   # Lost, or a failure of the tailer's own (a bug, a read error): never a silent stop
