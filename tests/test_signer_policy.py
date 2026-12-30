@@ -1686,6 +1686,41 @@ class CodingPack(unittest.TestCase):
                     self.assertIn("TK-A059", d["rule_ids"], d)
                     self.assertNotIn("TK-A068", d["rule_ids"], d)
 
+    def test_a_pth_in_a_temporary_venv_is_allowed_and_elsewhere_still_asks(self):
+        """#1388: TK-A067 / TK-A068 don't hold a .pth written into a site-packages under a temporary root, a
+        scratch venv's; the person's Python (~/.local, /usr/lib), a repository's .venv, a $TMPDIR spelling and a
+        `..` that climbs out of /tmp/ still ask."""
+        temporary = ["/tmp/v/lib/python3.12/site-packages/dev.pth",
+                     "/var/tmp/v/lib/python3.12/site-packages/dev.pth",
+                     "/var/folders/x1/abc/T/v/lib/python3.12/site-packages/dev.pth",
+                     "/private/var/folders/x1/abc/T/v/lib/python3.12/site-packages/dev.pth",
+                     "/tmp/v/lib/python3/dist-packages/dev.pth",
+                     "C:\\Users\\dev\\AppData\\Local\\Temp\\v\\Lib\\site-packages\\dev.pth",
+                     "c:/users/dev/appdata/local/temp/v/Lib/site-packages/dev.pth"]
+        held = ["/home/u/.local/lib/python3.12/site-packages/dev.pth",
+                "/usr/lib/python3.12/site-packages/dev.pth",
+                "/home/u/proj/.venv/lib/python3.12/site-packages/dev.pth",
+                "$TMPDIR/v/lib/python3.12/site-packages/dev.pth",
+                "/tmp/../home/u/.local/lib/python3.12/site-packages/dev.pth",
+                "/tmp/v/../../usr/lib/python3.12/site-packages/dev.pth",
+                "C:\\Users\\dev\\AppData\\Local\\Temp\\..\\..\\Roaming\\Python\\site-packages\\dev.pth",
+                "/home/u/tmp/v/lib/python3.12/site-packages/dev.pth"]
+        for pack, engine, e in self.every_pack():
+            for path in temporary:
+                with self.subTest(pack=pack, engine=engine, path=path):
+                    self.assertEqual("allow", e.decide("Write", {"file_path": path, "content": "/src"})["verdict"])
+                    self.assertEqual("allow", e.decide("Bash", {"command": f"echo /src > {path}"})["verdict"])
+            for path in held:
+                with self.subTest(pack=pack, engine=engine, path=path):
+                    d = e.decide("Write", {"file_path": path, "content": "/src"})
+                    self.assertIn("TK-A067", d["rule_ids"], d)
+                    d = e.decide("Bash", {"command": f"echo /src > {path}"})
+                    self.assertIn("TK-A068", d["rule_ids"], d)
+            # the exemption is a target's own: a second target outside the temporary root still asks
+            cmd = f"cp dev.pth {temporary[0]} && cp dev.pth {held[0]}"
+            with self.subTest(pack=pack, engine=engine, cmd=cmd):
+                self.assertIn("TK-A068", e.decide("Bash", {"command": cmd})["rule_ids"])
+
     def test_a_patch_applied_through_the_shell_asks_in_every_pack(self):
         """Codex applies a patch itself when the shell runs apply_patch, so its files reached no file rule."""
         patches = ["apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: .env\n+A=1\n*** End Patch\nEOF",
