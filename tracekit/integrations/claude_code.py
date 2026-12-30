@@ -1083,8 +1083,20 @@ def _tail(client, path, st):
     token the signer issued to that user's uid for this run; with no tailer installed, the signer records a tailer_lost
     gap for the run instead. A run whose state names no offsets (registered before its transcript was known, by an
     earlier hook) starts where the transcripts end the first time this runs, kept in the state so a retry after a
-    failed start reads from the same place."""
-    if AGENT != "claude-code" or not (st and st.get("transcript")) or os.name == "nt":   # Claude Code only; POSIX only
+    failed start reads from the same place. Where no tailer can start (Windows, or no event has named the transcript
+    yet), a signed tailer_lost gap says why, once a run, so a run with no model text never looks complete."""
+    if AGENT != "claude-code" or not st:   # Claude Code only
+        return
+    why = ("the transcript tailer doesn't run on Windows yet" if os.name == "nt" else
+           None if st.get("transcript") else "no hook event has named the session's transcript, so no transcript "
+           "tailer started")
+    if why:
+        if st.get("lost") != st["run_id"] and not st.get("ended"):
+            RunHandle(client, st).call("tailer_lost", offset=0, reason=(
+                f"{why}: what the model said in this run is not recorded, only its tool calls; read the transcript "
+                "itself for it"))
+            st["lost"] = st["run_id"]
+            files.write_json(path, st)
         return
     if st.get("tailer") == st["run_id"]:
         _restart(client, path, st)

@@ -620,7 +620,16 @@ class TestHookEvent(unittest.TestCase):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         client = mock.Mock()
-        client.call.side_effect = [RPCError("run_closed", "r1"), {"decision": "allow"}]
+        answers = [RPCError("run_closed", "r1"), {"decision": "allow"}]
+
+        def call(method, req):   # no transcript here: each run also records its tailer_lost gap, not counted below
+            if method == "tailer_lost":
+                return {"run_seq": 0}
+            out = answers.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return out
+        client.call.side_effect = call
         client.register_run.return_value = {"run_id": "r2", "run_token": "t2"}
         with mock.patch.object(claude_code.autospawn, "runtime_dir", lambda: d):
             files.write_json(claude_code._state("s"), {"run_id": "r1", "run_token": "t1", "stream": "x", "seq": 0})
@@ -628,8 +637,8 @@ class TestHookEvent(unittest.TestCase):
                 with self.assertRaises(RPCError):
                     claude_code._run(client, "s", register=False, send="complete", tool_call_id=tid)
             claude_code._run(client, "s", send="decide", tool_call_id="t2")   # the next PreToolUse
-        self.assertEqual([(c.args[0], c.args[1]["run_id"]) for c in client.call.call_args_list],
-                         [("complete", "r1"), ("decide", "r2")])
+        self.assertEqual([(c.args[0], c.args[1]["run_id"]) for c in client.call.call_args_list
+                          if c.args[0] != "tailer_lost"], [("complete", "r1"), ("decide", "r2")])
 
     def test_init_names_each_event(self):
         from tracekit import install
