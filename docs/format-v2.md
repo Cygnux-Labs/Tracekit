@@ -119,6 +119,12 @@ held_call_unresolved}` for it. Key records: `signer.epoch{keys:
 [{kid, alg, spki, cert?}], bridge?}` (`cert`: the key's issuance entry from a record-key issuer, [issuer.md](issuer.md))
 and `key.retire{kid, last_seq}`. The log's last record, if it is ever closed: `log.closed{final_seq}`.
 
+Policy binding (format 1.9, ext, #1367): at a run's first `policy.decision`, and again whenever the policy live at
+a decision differs from the one last bound, the signer writes an ext `policy.bound{policy_hash, engine}` into that
+run, in the same write as the decision, before it in the run's chain. `policy_hash`/`engine` are the same two fields
+`policy.decision` already carries. Because the ext slot (format 1.4) holds it, an older verifier still verifies the
+bundle and says it did not interpret the name; how a verifier from 1.9 reads it is §11 step 9.
+
 Provenance (format 1.1, [policy](policy-v2.md#provenance-untrusted-and-from-untrusted)): `input.observed{source,
 trust, output: {hash, size, redacted}, redaction, salt_id}` records content that entered the run through the
 `observe` RPC (a mail, a ticket, the task), committed to as a tool result is (§2), never in clear; `source` is the
@@ -741,7 +747,7 @@ them, all critical; from 1.4.0 the bundle layouts it reads, critical too (`layou
 | 1.8.0 | `playbook.entry`, `precedent.revoked`, `approver.enabled`, `approver.switched` | `approval.request`: `ai`; `approval.revoked`: `person`; `approval`: `relied_on`, `run_clean`; `approval.suggested`, `approval.escalated`: `relied_on` | — | — |
 | 1.6.0 | — | — | `ext` `self_approved`: `true` (an `intent.grant` the run's own user issued: a self-approval, which makes the assurance `dev`) | `box`: on `run.registered`, `{id, image_digest, allow, engine, channel?}`, the label of a Tracekit Box box's run (a `box_daemons` uid's) and, copied with `parent_run`, of each run its agent channel registered; the signer takes the engine from its config. Read as `boxed agent`: `PROOF AGAINST THE BOXED AGENT (micro-VM)` and no more; `intent.grant` and `intent.revoked` (`ext` records of source `signer`) and `grant` (on a `policy.decision`), a person's [intent grant](intent-grants.md) and the payments it released |
 | 1.8.0 | `run.label`, `run.writer` | `policy.decision`: `run_labels`; `run.registered`: `caller` | — | `approval.decision`: on `approval.consumed`, the `policy.decision` of the same run, `tool_call_id` and attempt that the approval was used for (a string id); checked by `approval decision` (warning when the bundle doesn't hold it before the consume) |
-| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted` |
+| 1.9.0 | — | `run.label`: `app_allowed` | — | `workspace.effect`, `approval.harness`, `spool.window`, `spool.event`, `otel`, `constraint.lifted`, `policy.bound`: on a run, `{policy_hash, engine}`, the policy live at a decision (#1367); checked by `policy binding` |
 
 Layouts (critical): 1.4.0 adds `run parts`, a run in parts (above).
 
@@ -979,6 +985,17 @@ line and verdict is in [verdicts](verdicts.md).
    Without one of its policies the run's labels are signer-asserted; each `policy_hash` a decision names that neither the bundle
    nor the trust config carries is a `label policies` warning, labels or none: a signer that left every label and the
    snapshot out would otherwise pass unseen.
+   **Policy binding** (format 1.9, #1367): an ext `policy.bound{policy_hash, engine}` record, signer-written at a run's
+   first `policy.decision` and again whenever the policy live at a decision differs from the one last bound, binds
+   every decision that follows it, in that run's own chain, to the policy actually live at that point. Walking the
+   chain in `run_seq` order, carrying forward whichever `policy.bound` was last seen: a decision whose `policy_hash`/
+   `engine` matches it counts toward `policy binding`, passing with that count; one that differs fails it (the
+   signer changed its policy or engine without recording it: a rollback to a policy the run already bound still
+   passes, since the signer writes a fresh `policy.bound` for it); a decision with no `policy.bound` seen yet in its
+   run counts toward `policy binding (unverifiable)` instead, a pass shown only with `--detail` (an ext name is not
+   critical), never read as a mismatch. Nothing outside the one run's own chain is needed. Not checked: a policy
+   change across a restart that happens before the run's next decision (nothing distinguishes it from any other
+   change), and decisions in a run whose first decision predates this check.
 10. **Ext** (records with an `ext` field or of type `ext`, §9). Each ext name the key and run records carry, in
     name order: the verifier's own check of it when it interprets it, else a `not interpreted` warning counting the
     records that carry it, for the first 20 such names; one more `not interpreted` warning counts the others. `amended` (1.4.0): `gateway amendments`, passing with `gateway amended n request(s) to show

@@ -106,9 +106,12 @@ VERSIONS = {
     # records of its span tree (ext.otel on calls, ext otel agent and link records), the application's report beside the
     # signed records; constraint.lifted: a later prompt of the person ended a live constraint (the signer writes it from
     # the hook's constraint_lift)
+    # policy.bound (#1367): the policy the signer had actually bound at a run's first decision, and again whenever
+    # the live policy differs from the one last bound, so a verifier can tell a policy.decision's policy_hash/engine
+    # was the one actually live at that point, not just a value that exists somewhere
     "1.9.0": {"types": [], "fields": {"run.label": ["app_allowed"]}, "values": {},
               "ext": ["workspace.effect", "approval.harness", "spool.window", "spool.event",
-              "otel", "constraint.lifted"]},
+              "otel", "constraint.lifted", "policy.bound"]},
 }
 # the version that added the non-critical slot: an `ext` field on any record, and the `ext` record type. A record that
 # uses it needs that version (an older one fails its schema); a verifier from it on checks the record's signature, chain

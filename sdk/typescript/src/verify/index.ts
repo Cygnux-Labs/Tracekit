@@ -658,6 +658,7 @@ async function check(rep: Report, manifest: J, files: Map<string, Uint8Array>, t
   checkConstraints(rep, runs);
   checkIncidents(rep, runs, policies, floats);
   checkLabels(rep, runs, policies, floats);
+  checkPolicyBinding(rep, runs);
   const accessed = typed("content.accessed").length, erased = typed("content.erased").length;
   if (accessed || erased)   // signer records of the content vault (docs/privacy.md): who read or erased retained content
     rep.check("content vault", true, `${accessed} access(es), ${erased} erasure(s) of retained content, each signed by the signer`);
@@ -2069,6 +2070,48 @@ function checkLabels(rep: Report, runs: Map<string, J[]>, policies: Map<string, 
       + "labels of the runs decided under them are signer-asserted, not replayed, so one a signer left out wouldn't "
       + "show (export the run with the signer's config, which bundles the policies its records cite, or add the "
       + "policy's text to the trust config's `policies`)", [...unbundled].sort(byCodePoint).slice(0, 20), true);
+}
+
+/** The policy-liveness check (#1367, verify/v2.py's _policy_binding): whether each policy.decision names the
+ * (policy_hash, engine) actually bound at that point in its own run's chain, not just a policy_hash that happens to
+ * exist somewhere. The active binding comes from this run's own ext policy.bound records (format 1.9, the signer
+ * writes one at a run's first decision and again whenever the policy live at a decision differs from the one last
+ * bound), in run_seq order; nothing outside this one run's chain is needed. A decision before any binding is
+ * unverifiable for this check alone, never silently read as matching, and never changes the bundle's integrity
+ * verdict or exit code the way a real mismatch does: that is its own, separate, failing check, nor is it a warning
+ * (an ext name is not critical). */
+function checkPolicyBinding(rep: Report, runs: Map<string, J[]>) {
+  let verified = 0, unverifiable = 0;
+  const mismatches: string[] = [];
+  for (const [name, rs] of runs) {
+    const events = rs.map((r) => r.event).filter((e) => isObj(e) && isObj(e.data));
+    let active: [unknown, unknown] | null = null;
+    for (const e of events) {
+      const d = e.data, t = e.type;
+      if (t === "ext" && d.name === "policy.bound" && Object.hasOwn(d, "policy_hash") && Object.hasOwn(d, "engine")) {
+        active = [d.policy_hash, d.engine];
+      } else if (t === "policy.decision" && Object.hasOwn(d, "policy_hash")) {
+        const seen: [unknown, unknown] = [d.policy_hash, d.engine ?? null];
+        if (active === null) {
+          unverifiable++;
+        } else if (seen[0] !== active[0] || seen[1] !== active[1]) {
+          mismatches.push(`${cut(name, 80)} seq ${e.seq}: decision names ${cut(str(seen[0]), 80)}/${seen[1]}, `
+            + `${cut(str(active[0]), 80)}/${active[1]} was bound`);
+        } else {
+          verified++;
+        }
+      }
+    }
+  }
+  if (verified || mismatches.length)
+    rep.check("policy binding", !mismatches.length,
+      found(mismatches, `${verified} decision(s) matched the policy bound at that point`, "policy binding"),
+      mismatches.slice(0, 20));
+  if (unverifiable)
+    rep.check("policy binding (unverifiable)", true,
+      `${unverifiable} decision(s) with no ext policy.bound before them: a bundle from before this ext name `
+      + "existed, or a run whose first decision an older signer or verifier made, reads as unverifiable for this "
+      + "one check, not as a failure", []);
 }
 
 /** The problems of one run's records with the holds and quarantines they record (verify/v2.py's _honoured). */

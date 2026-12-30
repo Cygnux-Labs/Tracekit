@@ -3871,6 +3871,11 @@ class SignerService:
         written = []   # (run_seq, commitment) of each decision record this call (not a retry the cache answers) wrote
 
         def fn(tx, run):
+            live = (self.policy.policy_hash, self.policy.engine)
+            if run.get("policy_bound") != live:   # this run's first decision, or the policy changed since its last
+                tx.emit(run, "ext", {"name": "policy.bound", "policy_hash": live[0], "engine": live[1]},
+                        source="signer")
+                tx.set(run, "policy_bound", live)
             memo, gaps = run["calls"].get(tcid), []
             self._hold(memo, holder, tcid)
             data = {"tool_use_id": tcid, "tool": tool, "policy_hash": self.policy.policy_hash,
