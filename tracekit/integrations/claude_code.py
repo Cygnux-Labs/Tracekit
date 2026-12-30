@@ -706,14 +706,24 @@ def _run(client, sid, register=True, send=None, transcript=None, start=None, sta
             marker = _state(sid, ENDED)
             fresh = st is None and start in (*FRESH, "") and not os.path.exists(marker)
             # where its tailer starts, kept in the state so a retried start (_tail) reads from the same place
-            offsets = None
+            offsets = joined = None
             if transcript and st is None and start in FRESH:
                 offsets = {transcript: 0}
             elif st is None or start in RESUMED:
                 if st is None and start is None:
                     offsets = _ended_offsets(marker, transcript)
+                    if offsets is None and not os.path.exists(marker):
+                        # a late join (hooks added mid-session, or its SessionStart hook failed): no earlier run holds
+                        # the text before it, so the tailer reads it all, said to be read now, not as it happened
+                        joined = _seen(transcript)
+                        offsets = joined and dict.fromkeys(joined, 0)
                 offsets = offsets or _seen(transcript)
             st = _register(client, path, st, offsets, continues=not fresh)
+            if joined and sum(joined.values()):
+                RunHandle(client, st).call("tailer_lost", offset=joined.get(transcript, 0), reason=(
+                    f"nothing lost: tracing joined this session late (its first hook event was no SessionStart): the "
+                    f"{sum(joined.values())} bytes of transcript written before then are recorded now, when tracing "
+                    "started, not as they happened, so they don't line up in time with the calls around them"))
         if st and transcript:
             st["transcript"] = transcript
         if st and stated:
