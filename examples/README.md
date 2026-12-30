@@ -45,6 +45,7 @@ still run, but print `signer unavailable` and record nothing. Afterwards, `trace
 | `custom_agent.py` | A non-Claude agent traced with `tracekit_sdk` |
 | `langgraph_agent.py` | A LangGraph agent traced node by node (`pip install langgraph`) |
 | `mcp_client.py` | MCP tool calls gated at the client, with a rule that denies deletes |
+| `mcp_remote_streamable_http.py` | Remote Streamable HTTP MCP client gated with `traced_session` (offline by default; pass `--url`, e.g. `https://api.battle.training/mcp`) |
 | `model_calls.py` | `tracekit.init()` traces OpenAI, Anthropic and Google GenAI calls (each skipped if its SDK isn't installed) |
 | `browser_use_agent.py` | Browser Use actions gated by the browser policy pack, decided by an in-process `FakeSigner` ([docs](../docs/integrations/browser-use.md)) |
 | `otel_jaeger_check.py` | Checks that Jaeger's spans match a verified bundle ([docs/otel.md](../docs/otel.md)) |
