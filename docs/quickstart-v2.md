@@ -173,7 +173,8 @@ next call registers a new process run and logs a warning, instead of being refus
 
 An `ask` holds the call until a person answers it (`tracekit approvals`, or the viewer's approval pages). Each
 integration waits its own way. Every one checks the answer with the signer before the call runs. A signer error
-refuses the call. An unanswered approval expires after an hour.
+refuses the call. An unanswered approval expires after an hour. Identical retries that join a pending hold share its
+original deadline. Withdrawals in the table end unshared holds. A shared hold stays open for the other attempts.
 
 A call held in an SDK agent prints nothing while it waits: the agent just seems to stop. Run `tracekit approvals list`
 in another terminal to see the held call, then answer it ([below](#approve-from-another-terminal)). Only the coding-agent

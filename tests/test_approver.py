@@ -861,6 +861,31 @@ class TestDelegatedRuns(Case):
                                                       "project": "/Users/me/api"})["approval_id"]
         return aid, self.s.log.approvals[aid]
 
+    def test_a_delegate_sending_an_owners_held_call_gets_its_own_hold_and_notice(self):
+        registered = self.s.call(self.OTHER, "register_run", {"request_id": rid(), "agent": {"name": "app"}})
+        owner_run = {"run_id": registered["run_id"], "run_token": registered["run_token"]}
+        handed_token = self.s.call(self.OTHER, "delegate_run", {**owner_run,
+                                                                  "identity": f"uid:{AGENT.subject}"})
+        handed = {"run_id": owner_run["run_id"], "run_token": handed_token["run_token"]}
+        owner_tcid = "tc-owner"
+        self.s.call(self.OTHER, "decide", {"request_id": rid(), **owner_run, "stream": "o", "client_seq": 0,
+                                           "tool_call_id": owner_tcid, "tool": "Bash", "args_source": "parsed",
+                                           "args": {"command": HELD}})
+        owner_aid = self.s.call(self.OTHER, "approval_request", {"request_id": rid(), **owner_run,
+                                                                 "tool_call_id": owner_tcid})["approval_id"]
+        self.assertEqual(self.s.log.approvals[owner_aid]["state"], "requested")
+
+        self.s.call(AGENT, "decide", {"request_id": rid(), **handed, "stream": "s", "client_seq": 0,
+                                      "tool_call_id": "tc-agent", "tool": "Bash", "args_source": "parsed",
+                                      "args": {"command": HELD}})
+        agent_aid, agent_hold = self.request(handed, "tc-agent")
+
+        self.assertNotEqual(agent_aid, owner_aid)
+        self.assertEqual((agent_hold["requester"], agent_hold["state"]), (f"uid:{AGENT.subject}", "requested"))
+        words = notice.Words()
+        asks = [said for e in self.events() if (said := words(e)) and said[0] == "ask"]
+        self.assertEqual([said[2] for said in asks], [f"#approval={owner_aid}", f"#approval={agent_aid}"])
+
     def test_a_delegate_that_never_wrote_the_run_asks_with_its_own_labels(self):
         self.precedent(HELD)
         handed, tcid = self.handed_unwritten()

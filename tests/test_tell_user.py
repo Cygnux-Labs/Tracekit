@@ -56,7 +56,8 @@ class Tell(unittest.TestCase):
         def call(method, **fields):
             self.calls.append(method)
             return {"approval_request": {"approval_id": "apr-1", "state": answer},
-                    "approval_wait": {"state": answer}}[method]
+                    "approval_wait": {"state": answer},
+                    "call_state": {"approval_id": "apr-1"}}[method]
 
         run.call = call
         run.approval_consume.return_value = {"ok": True, "rule_ids": list(rule_ids)}

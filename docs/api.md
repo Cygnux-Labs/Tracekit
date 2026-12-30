@@ -987,6 +987,9 @@ random `approval_id`, the rule ids, the requester's identity, an expiry, and a b
 of this one call. Asking again for the same call attempt returns the same approval, whatever its state. `reason` is the
 agent's own words: the approver sees it marked as unverified, never as the arguments.
 
+A retry that matches a waiting hold returns that hold's `approval_id`. The signer writes `ext.approval.joined`
+in place of a new `approval.request`, linking the hold to the retry's earlier `ask` decision.
+
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `approval_request`. A box's agent channel may call it too.
 
@@ -1460,9 +1463,9 @@ or a break-glass identity, and not an identity any run of the tenant had as its 
 
 ### `approval_abandon`
 
-Tells the signer that the adapter will never resume a paused call, for example because the user cancelled the run. The
-approval ends at once, the signer records `approval.abandoned`, and a later consume is refused. The coding-agent hooks
-don't call it: a call they blocked keeps its approval `requested`, for the agent's retry.
+Tells the signer that the adapter stopped waiting for a paused call. For an unshared hold, the signer returns
+`expired`, records `approval.abandoned`, and refuses a later consume. A shared hold keeps its current
+state and deadline for other attempts. The signed `approval.joined` record lets the signer recover the join after restart.
 
 **Who may call:** any caller with the default grants (a local user, or the dev token), or one whose `authorize` entry
 lists `approval_abandon`. A box's agent channel may call it too.

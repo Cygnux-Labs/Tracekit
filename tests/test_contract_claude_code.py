@@ -154,7 +154,8 @@ class ApproveThenRetry:
 
     def test_the_approved_call_runs_once_when_the_agent_sends_it_again(self):
         aid = self.paused()
-        self.held_again(self.d.resume(), aid)   # sent again before the person answered: held, with its own approval
+        early = self.d.resume()   # sent again before the person answered: stays on the same hold
+        self.assertEqual((early["ran"], early["approval_id"]), ([], aid))
         self.approve(aid)
         out = self.d.resume()
         self.assertEqual((out["ran"], out["seen"], out["is_error"]), (["pay"], "paid 1500", False))

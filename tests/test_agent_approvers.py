@@ -582,6 +582,13 @@ class TestRetriesJoinTheHold(Told):
         self.assertEqual(self.s.log.runs[("default", self.run["run_id"])].get("agent_reviews"), 1)
         self.assertEqual(len(self.said("Your agent is trying this")), 1)
 
+    def test_a_join_does_not_need_another_agent_review_slot(self):
+        with mock.patch.object(svc, "AGENT_REVIEWS_PER_RUN", 1):
+            aid, agent = self.ask(OK, "tc-1")
+            self.assertTrue(agent["eligible"])
+            self.assertEqual(self.ask(OK, "tc-2")[0], aid)
+        self.assertEqual(len(self.said("Your agent is trying this")), 1)
+
     def test_a_different_argument_is_a_new_hold(self):
         a, _ = self.ask(OK, "tc-1")
         b, _ = self.ask(dict(OK, amount=41), "tc-2")
@@ -594,6 +601,55 @@ class TestRetriesJoinTheHold(Told):
         out = self.s.approval_consume({"request_id": rid(), **self.run, "tool_call_id": "tc-2", "attempt": 0,
                                        "tool": "pay", "args_source": "parsed", "args": OK, "approval_id_hint": a})
         self.assertTrue(out["ok"])
+
+
+class TestPersonOnlyRetries(Told):
+    def test_one_notice_until_the_hold_expires(self):
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
+        aid, _ = self.ask(OK, "tc-first")
+        for i in range(3):
+            self.assertEqual(self.ask(OK, f"tc-retry-{i}")[0], aid)
+        [line] = self.said("Your agent is trying this")
+        self.assertIn(aid, line)
+        self.s.sweep(wall=time.time() + svc.APPROVAL_TTL_S + 1)
+        fresh, _ = self.ask(OK, "tc-later")
+        self.assertNotEqual(fresh, aid)
+        [first, second] = self.said("Your agent is trying this")
+        self.assertIn(aid, first)
+        self.assertIn(fresh, second)
+        self.assertEqual(len(self.said("Nobody answered in time")), 1)
+        self.assertEqual([row["approval_id"] for row in self.s.call(ALICE, "approval_list", {})["approvals"]
+                          if row["state"] == "requested"], [fresh])
+        events = self.events()
+        self.assertEqual([e["tool_call_id"] for e in events if e["type"] == "policy.decision"],
+                         ["tc-first", *(f"tc-retry-{i}" for i in range(3)), "tc-later"])
+        self.assertEqual([e["data"]["approval_id"] for e in events if e["type"] == "approval.request"], [aid, fresh])
+
+    def test_a_person_only_retry_can_join_an_escalated_hold(self):
+        original, agent = self.ask(OK, "tc-first")
+        self.assertTrue(agent["eligible"])
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": True})
+        self.assertEqual(self.ask(OK, "tc-retry")[0], original)
+        self.assertTrue(self.s.approval_wait({**self.run, "approval_id": original})["escalated"])
+        self.assertEqual(len(self.said("Your agent is trying this")), 1)
+
+    def test_new_agent_eligibility_gets_its_own_ask_and_answer_notice(self):
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": False})
+        original, agent = self.ask(OK, "tc-first")
+        self.assertFalse(agent["eligible"])
+        self.s.call(OPS, "approval_agents", {"request_id": rid(), "enabled": True})
+        fresh, agent = self.ask(OK, "tc-retry")
+        self.assertTrue(agent["eligible"])
+        self.assertNotEqual(original, fresh)
+        [first, second] = self.said("Your agent is trying this")
+        self.assertIn(original, first)
+        self.assertIn(fresh, second)
+        time.sleep(self.WAIT)
+        self.answer(AGENT, fresh, reason="within bounds")
+        [answer] = self.said("An agent approver allowed this")
+        self.assertIn("within bounds", answer)
+        self.assertEqual(self.s.approval_wait({**self.run, "approval_id": original})["state"], "requested")
 
 
 class TestTheJoinKeepsTheRecordsGuards(Told):

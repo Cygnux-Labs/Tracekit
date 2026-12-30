@@ -6035,7 +6035,14 @@
     // a retry's, that of the held call whose approval it used
     // "allowed by you in Claude Code (the app's word)" as a pill: ALLOWED IN CLAUDE CODE
     const appPill = word => word.replace(/^allowed by you in (.*) \(the app's word\)$/, "ALLOWED IN $1").toUpperCase();
-    const lastAnswer = a => (a.retryOf || a).approvals?.filter(x => x.v2.approval in ANSWER).pop()?.v2.approval;
+    // A joined retry that ran without using approval can inherit the hold's end (view.review).
+    function joinedEnd(retry, answers) {
+      if (!retry.post || retry.appAllowed) return;
+      const end = answers?.findLast(x => x.v2.approval in ANSWER);
+      if (["expired", "abandoned", "reject", "revoked"].includes(end?.v2.approval)) return end;
+    }
+    const lastAnswer = a => ((a.retryOf || a).approvals?.findLast(x => x.v2.approval in ANSWER)
+      || joinedEnd(a, a.joinedApproval?.approvals))?.v2.approval;
     const ended = a => S.sessions.get(a.agent.session)?.end != null;
     // An approved call runs only by using its approval (`used`)
     const used = answers => answers.some(x => x.v2.approval === "consumed");
@@ -6052,8 +6059,8 @@
     // approval under the id does. When in doubt it is a call of its own
     function foldsOf(rows, out = new Map()) {
       const callId = r => jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id);   // a call's id, without its attempt
-      const decs = new Map(), at = new Map(), owners = new Map(), mism = new Map(), cons = new Map();   // call key -> its decisions
-      const named = new Map(), byId = new Map();   // an approval -> [decision, consume index, consume key]; decision key -> its row
+      const decs = new Map(), at = new Map(), owners = new Map(), requestAt = new Map(), mism = new Map(), cons = new Map();   // call key -> its decisions
+      const named = new Map(), byId = new Map(), joined = new Map(), results = new Map();   // decisions, their uses and results
       out.clear();
       rows.forEach((r, i) => {
         const a = r.v2?.approval, k = callKey(r);
@@ -6061,7 +6068,9 @@
           at.set(r, i); decs.set(k, [...(decs.get(k) || []), r]);
           if (r.v2.decision_id) byId.set(didKey(r), r);
         }
-        else if (a === "requested" && decs.has(k)) owners.set(aidKey(r), decs.get(k).at(-1));
+        else if (r.v2?.joined && r.v2.decision_id) joined.set(didKey(r), [r, i]);
+        else if (r.v2?.decision_id && (r.event === "PostToolUse" || r.v2.type === "tool.result") && !results.has(didKey(r))) results.set(didKey(r), i);
+        else if (a === "requested" && decs.has(k)) { owners.set(aidKey(r), decs.get(k).at(-1)); requestAt.set(aidKey(r), i); }
         else if (a === "binding_mismatch") mism.set(aidKey(r), i);   // the latest
         else if (a === "consumed") {
           cons.set(aidKey(r), [...(cons.get(aidKey(r)) || []), [i, k]]);
@@ -6072,6 +6081,7 @@
       for (const [aid, h] of owners) {
         if (named.has(aid)) {   // the consume names its decision (ext.approval.decision, format 1.8): fold exactly it
           for (const [did, ci, ck] of named.get(aid)) {
+            if (joined.has(did)) continue;   // an explicit join is checked below, including its result ordering
             const d = byId.get(did);
             if (d && d.v2.decision === "ask" && d.tool_name === h.tool_name && at.get(d) > at.get(h) && at.get(d) < ci
                 && ck === callKey(d) && callId(d) === callId(h) && !own.has(d)) out.set(d, h);
@@ -6081,6 +6091,12 @@
         for (const d of decs.get(callKey(h)))
           if (at.get(d) > at.get(h) && d.v2.decision === "ask" && d.tool_name === h.tool_name && !own.has(d) && !(mism.get(aid) > at.get(d))
               && (cons.get(aid) || []).some(([c, k]) => c > at.get(d) && k === callKey(h))) out.set(d, h);
+      }
+      for (const [did, [row, ji]] of joined) {
+        const aid = aidKey(row), d = byId.get(did), h = owners.get(aid), result = results.get(did);
+        const consume = (named.get(aid) || []).find(([id, ci, ck]) => id === did && ji < ci && (result == null || ci < result) && ck === callKey(d));
+        if (d && h && requestAt.get(aid) < ji && d.v2.decision === "ask" && d.tool_name === h.tool_name && at.get(d) < ji
+            && callKey(row) === callKey(d) && !own.has(d) && (result == null || consume)) out.set(d, h);
       }
       return owners;
     }
@@ -6191,9 +6207,11 @@
       if (ev === "PreToolUse") {
         // a held call's retry with its id, as the signer's consume filed it (foldsOf): a row under that call, which its
         // result and the approval's use are, not a call of its own
-        const held = FOLDS.has(r) && S.actList.find(a => a.pre === FOLDS.get(r));
-        if (held) {
-          (held.subs ||= []).push(pushTape({ ts: r.ts, agent: held.agent, ev: "HOLD", text: "the agent sent this call again, with its id", rec: r, under: held }));
+        if (FOLDS.has(r)) {
+          const held = S.actList.find(a => a.pre === FOLDS.get(r));
+          if (!held) { (S.did ||= new Map()).set(didKey(r), undefined); return; }   // the join row binds it once its hold exists
+          (held.subs ||= []).push(pushTape({ ts: r.ts, agent: held.agent, ev: "HOLD", text: tuid(r) === tuid(FOLDS.get(r))
+            ? "the agent sent this call again, with its id" : "the agent sent this call again under a new id", rec: r, under: held }));
           (S.did ||= new Map()).set(didKey(r), held);   // a result naming the retry's decision is the held call's
           return;
         }
@@ -6228,6 +6246,7 @@
         return;
       }
       if (ev === "PostToolUse") {
+        if (r.v2?.decision_id) (S.results ||= new Set()).add(didKey(r));
         // v2: the call of the decision it names, else the latest that could have run (couldRun)
         const act = r.v2 ? (r.v2.decision_id ? S.did?.get(didKey(r)) : latestAct(r, a => couldRun(a.v2, a.approvals))) : S.actions.get(r.tool_use_id) || S.actList.slice().reverse().find(x => !x.post && x.tool === r.tool_name && JSON.stringify(x.input) === JSON.stringify(r.tool_input || {}));
         if (!act) return;
@@ -6270,19 +6289,34 @@
       if (ev === "log") { sessionOf(r); pushTape({ ts: r.ts, agent: agentOf(r), ev: "SAYS", text: r.text || r.message || "log", rec: r }); return; }
       // v0.2 events, translated by `tracekit observe`
       if (ev === "tk_run") return;  // a run's verdict before a checkpoint covers it: the run list only
-      if (ev === "tk_note") { const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w; const ap = r.v2?.app_allowed, held = ap && S.actions.get(tuid(r)); if (held) { held.appAllowed = ap; held.appAllowedAt = r.ts; } pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r }); return; }
+      if (ev === "tk_note") {
+        const w = r.v2?.workspace, call = w && S.actions.get(tuid(r)); if (call) call.workspace = w;
+        const ap = r.v2?.app_allowed, held = ap && S.actions.get(tuid(r));
+        if (held) { held.appAllowed = ap; held.appAllowedAt = r.ts; }
+        const joined = r.v2?.joined && S.actions.get(jkey(r.session_id, r.v2.held));
+        const did = r.v2?.joined && jkey(r.session_id, r.v2.decision_id), retry = did && S.did?.get(did);
+        if (joined && did && S.did?.has(did) && !retry) S.did.set(did, joined);
+        const owner = r.v2?.joined && S.req?.get(aidKey(r));
+        if (owner && retry && retry !== owner) retry.joinedApproval = owner;
+        const row = pushTape({ ts: r.ts, agent: agentOf(r), ev: r.tape, text: r.title + " · " + r.text, rec: r });
+        if (joined) { row.under = joined; (joined.subs ||= []).push(row); }
+        return;
+      }
       if (ev === "tk_alert") {
         // a verifier report of a run with no record shown (it failed) is no agent: no lane, not counted
         const a = agentOf(r, !r.review) || { ...S.signer, signer: false, session: r.session_id || "", name: "run" };
         // an approval's records are the call's its request was for; a use refused, the call's that tried it
         const owner = (S.req ||= new Map()).get(aidKey(r));
-        const act = r.v2?.approval && (owner?.id === tuid(r) && !refusedUse(r) ? owner : latestAct(r));
+        const ranBeforeConsume = r.v2?.approval === "consumed" && r.v2.decision_id && S.results?.has(didKey(r));
+        const act = r.v2?.approval && !ranBeforeConsume && (r.v2.approval === "consumed" && r.v2.decision_id
+          ? S.did?.get(didKey(r)) || (owner?.id === tuid(r) && !refusedUse(r) ? owner : latestAct(r))
+          : owner?.id === tuid(r) && !refusedUse(r) ? owner : latestAct(r));
         if (r.v2?.approval === "requested" && act) S.req.set(aidKey(r), act);
         if (act) act.approvals.push(r);
         // the agent's retry of a held call, using that call's approval: the held call's answer is the retry's, and the
         // held call ran as its retry
         const held = act && r.v2.held && (owner || S.actions.get(jkey(r.session_id, r.v2.held)));
-        if (held) { act.retryOf = held; if (r.v2.approval === "consumed") held.ranBy = act; }
+        if (held && act !== held && !act.joinedApproval) { act.retryOf = held; if (r.v2.approval === "consumed") held.ranBy = act; }
         // v2: an effect is shown under the call its process names, unchecked (the agent's claim), until the run's analysis joins it (TK-X206), which may say otherwise
         const ef = r.v2?.effect;
         if (ef) S.effects.set(jkey(r.session_id, r.v2.run_seq), { rec: r, call: ef.claim ? jkey(r.session_id, ef.claim) : null, how: null, status: null });
@@ -8161,7 +8195,7 @@
     function permOf(recs) {
       // by: a call id -> its decisions' rows (an allow's too, which is listed nowhere), as ingest files records under them
       // dids: a decision's key -> its call's row (a folded retry's, its held call's)
-      const by = new Map(), ended = new Set(), rows = [], again = new Map(), owners = foldsOf(recs, again), rowOf = new Map(), dids = new Map();
+      const by = new Map(), ended = new Set(), rows = [], ran = new Set(), again = new Map(), owners = foldsOf(recs, again), rowOf = new Map(), dids = new Map();
       for (const r of recs) {
         if (r.analysis) continue;
         const k = jkey(r.session_id, r.tool_use_id ?? r.v2?.tool_use_id), owner = rowOf.get(owners.get(aidKey(r)));
@@ -8175,18 +8209,26 @@
           dids.set(didKey(r), row);
           if (r.v2.decision !== "allow") { rows.push(row); rowOf.set(r, row); }
         }
+        else if (r.event === "tk_note" && r.v2?.joined) {
+          const did = didKey(r), retry = dids.get(did);
+          if (dids.has(did) && !retry && owner) dids.set(did, owner);
+          else if (owner && retry && retry !== owner) retry.joinedApproval = owner;
+        }
         else if (r.event === "tk_note" && r.v2?.app_allowed) { const row = latest(x => x.rec.v2.decision === "ask"); if (row) row.appAllowed = r.v2.app_allowed; }
-        else if (r.event === "PostToolUse") { const row = r.v2?.decision_id ? dids.get(didKey(r)) : latest(x => couldRun(x.rec.v2, x.answers)); if (row) row.post = r; }
+        else if (r.event === "PostToolUse") { if (r.v2?.decision_id) ran.add(didKey(r)); const row = r.v2?.decision_id ? dids.get(didKey(r)) : latest(x => couldRun(x.rec.v2, x.answers)); if (row) row.post = r; }
         else if (r.v2?.approval) {
           // an approval's records are the call's its request was for; a use refused, the call's that tried it
-          const row = owner?.k === k && !refusedUse(r) ? owner : latest();
+          if (r.v2.approval === "consumed" && r.v2.decision_id && ran.has(didKey(r))) continue;
+          const row = r.v2.approval === "consumed" && r.v2.decision_id ? dids.get(didKey(r))
+            : owner?.k === k && !refusedUse(r) ? owner : latest();
           if (!row) continue;
           row.answers.push(r);
-          if (held) { row.retry = true; if (r.v2.approval === "consumed") held.ranBy = row; }
+          if (held && row !== held && !row.joinedApproval) { row.retry = true; if (r.v2.approval === "consumed") held.ranBy = row; }
         }
       }
       return rows.filter(row => !row.retry).reverse().map(row => {
-        const d = row.rec.v2.decision, ans = row.answers.filter(x => x.v2.approval in ANSWER).pop(), a = ans?.v2.approval, done = ended.has(row.rec.session_id);
+        const d = row.rec.v2.decision, ans = row.answers.findLast(x => x.v2.approval in ANSWER) || joinedEnd(row, row.joinedApproval?.answers),
+          a = ans?.v2.approval, done = ended.has(row.rec.session_id);
         // a payment a person's grant released (docs/intent-grants.md): it ran without a stop, within the grant's limits
         const [tab, out] = row.rec.v2.grant ? ["granted", row.post ? ["s-ok", "RAN · WITHIN GRANT"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]] : d === "deny" ? ["", row.post ? ["s-err", "BLOCKED · RAN ANYWAY"] : ["s-deny", "BLOCKED"]] : d === "flag" ? ["", row.post ? ["s-flag", "RAN · FLAGGED"] : done ? ["dim", "NO RESULT"] : ["s-run", "RUNNING"]]
           : a === "approve" ? ["approved", ["s-ok", row.ranBy ? "APPROVED · RETRY RAN" : used(row.answers) ? "APPROVED · RAN" : "APPROVED"]] : ["expired", "timeout", "abandoned"].includes(a) ? ["expired", row.post ? ["s-err", ANSWER[a] + " · RAN ANYWAY"] : ["dim", ANSWER[a]]]
@@ -9469,7 +9511,9 @@
       // a request, a consume or a mismatch arriving live can change which decisions are held calls' retries (foldsOf;
       // a snapshot is read with them known): the rows are read again when it did, so a retry shows as its own call until
       // its consume, then under its held call
-      if (!n && inScope(r) && ["requested", "consumed", "binding_mismatch"].includes(r.v2?.approval) && toasting) {
+      const target = r.v2?.type === "tool.result" && S.did?.get(didKey(r));
+      if (!n && inScope(r) && (["requested", "consumed", "binding_mismatch"].includes(r.v2?.approval) || r.v2?.joined
+          || target && target.v2?.decision_id !== r.v2.decision_id) && toasting) {
         const now = new Map(); foldsOf(runRows(), now);
         if (now.size !== FOLDS.size || [...now].some(([d, h]) => FOLDS.get(d) !== h)) n = 1;
       }

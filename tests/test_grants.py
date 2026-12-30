@@ -882,7 +882,7 @@ class TestHeldPayment(unittest.TestCase):
         finally:
             c.close()
         time.sleep(3)   # let it expire: grant_list then reports it expired
-        code, err = self.hook("pay-4", pay(10 * USDC, P2))   # held: its signed reason names the expired grant
+        code, err = self.hook("pay-4", pay(11 * USDC, P2))   # a distinct hold whose reason names the expired grant
         self.assertEqual(code, 2, err)
         show = self.tk("approvals", "show", err.split()[4])
         self.assertIn(f"grant {g['grant_id']} expired at", show)

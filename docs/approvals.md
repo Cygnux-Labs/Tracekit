@@ -64,7 +64,7 @@ States: `requested → approved | rejected | expired`, `approved → consumed | 
 
 ## Consume once, per attempt
 
-- One approval per `(tenant, run, tool_call_id, attempt)`. A consumed approval is never consumed again; a retry with
+- At most one approval per `(tenant, run, tool_call_id, attempt)`. A consumed approval is never consumed again; a retry with
   `attempt + 1` needs a new `decide` and, unless a person approved an earlier attempt that nothing consumed yet
   ([approve, then retry](#approve-then-retry)), a new approval.
 - The signer's index is the authority. A framework's saved state (LangGraph `interrupt()`, OpenAI `RunState`) may
@@ -122,9 +122,16 @@ it, the agent sends the same call again, under a new tool call id, and that call
    it ran anyway (an SDK agent that ran it despite `ask`), its result, before or after the retry's, is signed with an
    `executed_against_policy` gap.
 
-Sent again before anyone answered, the call asks on its own, with a new approval each time; approving any of them lets
-the next retry run. After a retry ran, the same call is held again: one approval runs one call. The records are the
-ones every approval writes. A consume from this signer also carries `ext.approval.decision`, the decision it ran
+An identical retry sent while its hold waits joins the same approval and keeps its original deadline. It must be
+from the same requester and custody path, be covered by the same policy and rules, and have the same eligibility
+for an agent answer. An incident hold, a retry after a rejection or expiry, or a call with different arguments
+asks on its own. A wait on a shared approval uses the ID the person sees. A caller that stops waiting leaves the
+shared hold open for the others until it is answered or expires. Each join is signed as `approval.joined`, so after a
+signer restart replay can restore sharing only when a join was recorded. Once one attempt consumes the approval, the
+others cannot use it. The next retry asks again.
+
+Each attempt has its own signed `policy.decision` record.
+A consume from this signer also carries `ext.approval.decision`, the decision it ran
 under, when the signer can name one (the call's latest decision with the approved arguments, or the approval's own
 decision for its attempt), so a bundle with a used approval needs a 1.4 verifier at least, as any bundle with an
 `ext` name does: 1.2 and 1.3 answer `UNVERIFIABLE (needs tracekit >= 1.4.0)`. A verifier from 1.4 that doesn't read
@@ -417,9 +424,9 @@ no agent approver at all, it waits as a people-only hold and expires with `ttl_s
 doesn't run, and the person is told what happened (nobody answered, an approval nobody ran in time, the run ended, an
 incident hold). A hold a person's own earlier approval covers (the AI approver's precedent, [below](#the-ai-approver))
 waits too: the AI judging that an earlier approval covers a call is still the AI deciding, so the person is asked first
-and the notice names the approval it relied on. A call retried unchanged (same tool and arguments, same run) while its
-hold waits joins that hold, if an agent approver may answer it: no second hold, notice or agent review (any other
-retry still asks on its own). A grant
+and the notice names the approval it relied on. An identical retry can [join its waiting hold](#approve-then-retry)
+without another notice or review. When a person-only call becomes eligible for an agent answer, the new hold gets
+its own notice and person-first wait. A grant
 ([above](#approve-calls-like-this-one-grants)) releases a call before any hold, and its notice names the grant. The wait
 is the signer's own setting: the records show when the request and the answer were signed, not the wait that applied.
 
@@ -900,9 +907,11 @@ An approval expires, with a signed `approval.expired` (on an approval agents may
 - when its run goes final, since nothing could consume it afterwards (`run_final`);
 - an agent's approval, `agent_consume_s` after it may be consumed (`consume_window`).
 
-The adapter can give up on one at once with `approval_abandon` (for example, when the user cancelled the run): the
-signer signs `approval.abandoned` and the approval can never be consumed. The coding-agent hooks don't: a call they
-blocked keeps its approval `requested`, for the agent's [retry](#approve-then-retry). While an approval is pending, the run's idle
+When an adapter gives up waiting, it can call `approval_abandon`. The signer signs `approval.abandoned` for an
+unshared hold and refuses later consumes. A shared hold keeps its current state and deadline so the person can
+still answer and another attempt can use the approval. After a restart, the signer recovers joins from signed
+`approval.joined` records. Coding-agent hooks normally leave the hold `requested` for the agent's
+[retry](#approve-then-retry). While an approval is pending, the run's idle
 timeout is paused. The signer's copy of the arguments is deleted once the approval is consumed, rejected, expired or
 abandoned.
 

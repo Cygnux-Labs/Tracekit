@@ -4005,6 +4005,87 @@ class ApproveThenRetry(unittest.TestCase):
             ["fin", "c1", "all ask approved", "APPROVED · RETRY RAN", "uid:501 (attested)", "c2"]])
         self.assertIn("const held = S.actList.filter(heldCall).length", PAGE)   # DESK's HELD
 
+    def test_joined_retry_folds_under_its_hold_until_it_runs_without_a_consume(self):
+        needs_node(self)
+        def rows(result=False, consume=False, outcome="approve", retry_decision="ask", retry_first=False):
+            recs = [
+                {"event": "PreToolUse", "session_id": "r1", "tool_use_id": "c1", "tool_name": "Bash", "tk_seq": 1,
+                 "v2": {"decision": "ask", "decision_id": "d1", "attempt": 0}},
+                {"event": "tk_alert", "session_id": "r1", "tool_use_id": "c1", "tk_seq": 2,
+                 "v2": {"approval": "requested", "approval_id": "a1", "type": "approval.request", "attempt": 0}},
+            ]
+            recs.extend([
+                {"event": "PreToolUse", "session_id": "r1", "tool_use_id": "c2", "tool_name": "Bash", "tk_seq": 4,
+                 "v2": {"decision": retry_decision, "decision_id": "d2", "attempt": 0}},
+                {"event": "tk_note", "session_id": "r1", "tk_seq": 5, "tape": "STATE", "title": "HOLD JOINED",
+                 "text": "the retry joined the held call", "v2": {"type": "ext", "joined": True, "held": "c1",
+                     "tool_use_id": "c2", "attempt": 0, "decision_id": "d2", "approval_id": "a1"}},
+            ])
+            if outcome:
+                recs.append({"event": "tk_alert", "session_id": "r1", "tool_use_id": "c1", "tk_seq": 6,
+                             "v2": {"type": "approval" if outcome == "approve" else "approval.expired",
+                                    "approval": outcome, "approval_id": "a1", "attempt": 0}})
+            if consume:
+                recs.append({"event": "tk_alert", "session_id": "r1", "tool_use_id": "c2", "tk_seq": 7,
+                             "v2": {"type": "approval.consumed", "approval": "consumed", "approval_id": "a1",
+                                    "decision_id": "d2", "held": "c1", "attempt": 0}})
+            if result:
+                recs.append({"event": "PostToolUse", "session_id": "r1", "tool_use_id": "c2", "tk_seq": 8,
+                             "v2": {"type": "tool.result", "decision_id": "d2", "attempt": 0}})
+            if outcome == "expired":
+                recs.append({"event": "SessionEnd", "session_id": "r1", "tk_seq": 8})
+            if retry_first:
+                recs.sort(key=lambda r: (0 if r.get("event") == "PreToolUse" and r.get("tool_use_id") == "c2" else
+                                         1 if r.get("event") == "PreToolUse" else 2 if r.get("v2", {}).get("approval") == "requested" else
+                                         3 if r.get("v2", {}).get("joined") else 4))
+                for i, row in enumerate(recs, 1):
+                    row["tk_seq"] = i
+            return recs
+
+        out = json.loads(page_js(["tuid", "rel", "subject", "FILE_TOOLS", "ANSWER", "lastAnswer", "ended", "heldCall", "used", "foldsOf", "FOLDS", "callKey",
+                                  "actsOf", "latestAct", "couldRun", "callState", "ingest", "OPENHOLD", "plural", "otelCalls", "runCalls",
+                                  "runSentence", "permOf"], f"""
+            let S;
+            const agentOf = r => {{ if (!S.agents.has(r.session_id)) S.agents.set(r.session_id, {{ session: r.session_id, actions: 0, blocked: 0, flags: 0, errors: 0 }}); return S.agents.get(r.session_id); }};
+            const sessionOf = r => S.sessions.get(r.session_id) ?? S.sessions.set(r.session_id, {{ prompts: [], end: null }}).get(r.session_id);
+            const pushTape = r => (S.tape.push(r), r), alert = () => {{}}, STOPPED = "";
+            const build = ALL => {{
+              S = {{ recs: [], sessions: new Map(), agents: new Map(), actions: new Map(), actList: [], alerts: [], tape: [], files: new Map(),
+                    tools: new Map(), spawnQ: [], cited: new Map(), effects: new Map(), gaps: 0, firstTs: null, lastTs: null }};
+              foldsOf(ALL, FOLDS); for (const r of ALL) {{ sessionOf(r); ingest(r); }}
+              return {{ calls: S.actList.map(a => [a.id, heldCall(a), callState(a)[1]]), foldIds: [...FOLDS.keys()].map(x => x.v2?.decision_id), folded: S.actList[0].subs?.map(x => x.text) || [],
+                perm: permOf(ALL).map(x => [x.rec.tool_use_id, x.out[1]]), sentence: runSentence({{ verdict: "verified" }}) }};
+            }};
+            const late = {json.dumps(rows(result=True))}; late.push({{ event: "tk_alert", session_id: "r1", tool_use_id: "c2", tk_seq: 9,
+              v2: {{ type: "approval.consumed", approval: "consumed", approval_id: "a1", decision_id: "d2", held: "c1", attempt: 0 }} }});
+            process.stdout.write(JSON.stringify([build({json.dumps(rows())}), build({json.dumps(rows(result=True))}),
+              build({json.dumps(rows(result=True, consume=True))}), build(late), build({json.dumps(rows(outcome="expired"))}),
+              build({json.dumps(rows(outcome=None))}), build({json.dumps(rows(retry_decision="deny"))}),
+              build({json.dumps(rows(retry_first=True))}), build({json.dumps(rows(result=True, outcome="expired"))})]));"""))
+        self.assertEqual(out[0]["calls"], [['["r1","c1"]', True, "APPROVED"]])
+        self.assertTrue(any("HOLD JOINED" in row for row in out[0]["folded"]))
+        self.assertEqual(out[1]["foldIds"], [])
+        self.assertEqual(out[1]["calls"], [['["r1","c1"]', True, "APPROVED"], ['["r1","c2"]', True, "NOT ANSWERED · RAN ANYWAY"]])
+        self.assertEqual(out[1]["perm"][0], ["c2", "NOT ANSWERED · RAN ANYWAY"])
+        self.assertEqual(out[2]["calls"], [['["r1","c1"]', True, "APPROVED · RAN"]])
+        self.assertEqual(out[2]["perm"][0], ["c1", "APPROVED · RAN"])
+        self.assertRegex(out[2]["sentence"], r"^Verified\. 1 call: 1 ran\b")
+        self.assertIn("1 approved", out[2]["sentence"])
+        self.assertEqual(out[3]["calls"], [['["r1","c1"]', True, "APPROVED"], ['["r1","c2"]', True, "NOT ANSWERED · RAN ANYWAY"]])
+        self.assertEqual(out[3]["perm"][0], ["c2", "NOT ANSWERED · RAN ANYWAY"])
+        self.assertEqual(out[4]["calls"], [['["r1","c1"]', True, "EXPIRED"]])
+        self.assertEqual(out[4]["sentence"], "Verified. 1 call: 0 ran, 0 blocked, 1 held (1 expired).")
+        self.assertEqual(out[5]["calls"], [['["r1","c1"]', True, "TO ANSWER"]])
+        self.assertEqual(out[6]["foldIds"], [])
+        self.assertEqual(out[7]["calls"], [['["r1","c1"]', True, "APPROVED"]])
+        self.assertTrue(any("HOLD JOINED" in row for row in out[7]["folded"]))
+
+        expired = out[8]
+        self.assertEqual(expired["calls"], [['["r1","c1"]', True, "EXPIRED"],
+                                            ['["r1","c2"]', True, "EXPIRED · RAN ANYWAY"]])
+        self.assertEqual(expired["perm"], [["c2", "EXPIRED · RAN ANYWAY"], ["c1", "EXPIRED"]])
+        self.assertEqual(expired["sentence"], "Verified. 2 calls: 1 ran (1 after a hold: 1 expired), 0 blocked, 1 held (1 expired).")
+
     def test_a_retry_with_the_held_calls_own_id_is_that_call_on_every_view(self):
         """LangGraph's retry reuses the held call's id and its consume names no held call: the tape opened a second call
         for it (NOT ANSWERED, and the approved one never ran), DESK counted 4 calls and 2 holds for 3 calls and 1,

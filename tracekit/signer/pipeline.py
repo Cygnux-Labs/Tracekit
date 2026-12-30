@@ -79,7 +79,7 @@ FINAL_KEYS = ("tenant", "run_id", "run_seq", "head", "closed", "final", "owner",
 # run labels that made its run condition rules apply (a retry's decision records them again)
 CALL_KEYS = ("tool_call_id", "attempt", "decision", "rule_ids", "decision_id", "commitment", "tool", "nondeterministic",
              "detect_ids", "via", "caller", "refused", "ended", "reason", "reasons", "policy_hash", "run_labels",
-             "agent_id")
+             "agent_id", "joined_approval")
 TENANT_GAPS = ("witness_failed", "witness_late", "clock_skew", "degraded_unanchored")
 RESULTS_PER_CALL = 8   # tool.results kept per tool_call_id for checking what a gateway saw sent (an id may be reused)
 # the AI approver (approver_state): how long a person's answer counts as a precedent; the circuit breaker's agreement of
@@ -979,6 +979,10 @@ class RecordLog:
                 a = approvals[e["data"]["approval_id"]] = approval(e["tenant"], e["run_id"], e["data"], e["ts"])
                 index[(e["tenant"], e["run_id"], a["tool_call_id"], a["attempt"])] = e["data"]["approval_id"]
                 by_run.setdefault(a["run_key"], []).append(e["data"]["approval_id"])
+            elif e["type"] == "ext" and e["source"] == "signer" and e["data"].get("name") == "approval.joined":
+                aid = e["data"]["approval_id"]
+                approvals[aid]["shared"] = True
+                run["calls"][e["tool_call_id"]]["joined_approval"] = aid
             elif e["type"] == "approval":
                 approvals[e["data"]["approval_id"]]["state"] = ("approved" if e["data"]["decision"] == "approve"
                                                                  else "rejected")

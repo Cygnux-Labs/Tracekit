@@ -20,7 +20,7 @@ from unittest import mock
 import test_bundle_v2 as tb
 import test_rpc_contract as rc
 import test_signer_service as ts
-from tracekit import cli, schema
+from tracekit import cli, fleet, schema, view
 from tracekit.client import DEFAULT_SOCKET
 from tracekit.bundle_v2 import export
 from tracekit.format.canon import canonical, event_hash
@@ -30,6 +30,7 @@ from tracekit.sdk.client import Client
 from tracekit.signer import service as svc
 from tracekit.signer.rpc_schema import RPCError
 from tracekit.storage import file as file_storage
+from tracekit.verify import v2
 from test_signer_privacy import SECRET
 
 PAY = {"to": "acct-42", "cents": 1500}
@@ -175,8 +176,8 @@ class Scenarios(rc.Harness):
 
     def test_approve_then_retry_runs_the_same_call_once(self):
         aid = self.ask(PAY)
-        _, _, early = self.retry(tcid="tc-2")   # sent again before anyone answered: asks on its own
-        self.assertNotEqual(early["approval_id"], aid)
+        _, _, early = self.retry(tcid="tc-2")   # sent again before anyone answered: joins the hold
+        self.assertEqual(early["approval_id"], aid)
         self.assertEqual(early["state"], "requested")
         self.approve(aid)
         req, d, again = self.retry(tcid="tc-3")
@@ -192,7 +193,7 @@ class Scenarios(rc.Harness):
         self.refused_with("TK-APPROVAL-CONSUMED", self.consume(hint=aid))   # nor does the first attempt run now
         self.refused_with("TK-APPROVAL-CONSUMED", self.consume(tcid="tc-3", hint=aid))   # nor the retry twice
         types = self.types()
-        self.assertEqual((types.count("approval.consumed"), types.count("approval.request")), (1, 3))
+        self.assertEqual((types.count("approval.consumed"), types.count("approval.request")), (1, 2))
         self.assertNotIn("capture.gap", types)   # tc-3 ran under a consumed approval
         used = self.stored("approval.consumed")
         self.assertEqual(used["ext"]["approval.decision"], d["decision_id"])   # the retry's, not the held call's
@@ -307,10 +308,11 @@ class Scenarios(rc.Harness):
         """A call that ran under the approval never runs under it again; one with an approval of its own keeps it; an
         allowed call asks for none; and the approval stays for the call it was asked for."""
         aid = self.ask(PAY)
-        _, _, own = self.retry(tcid="tc-5")   # asked before the approval: its own, still waiting
+        other_args = dict(PAY, cents=1)
+        _, _, own = self.retry(other_args, tcid="tc-5")
         self.approve(aid)
-        self.refused_with("TK-APPROVAL-REQUESTED", self.consume(tcid="tc-5"))
-        self.refused_with("TK-APPROVAL-UNBOUND", self.consume(tcid="tc-5", hint=aid))
+        self.refused_with("TK-APPROVAL-REQUESTED", self.consume(other_args, tcid="tc-5"))
+        self.refused_with("TK-APPROVAL-UNBOUND", self.consume(other_args, tcid="tc-5", hint=aid))
         self.assertEqual(self.call("approval_request", self.run_req(tool_call_id="tc-5"))["approval_id"],
                          own["approval_id"])
         self.retry(tcid="tc-2")
@@ -476,11 +478,130 @@ class TestRealSigner(unittest.TestCase):
                        "tool": "pay", "args_source": "parsed", "args": PAY})
         return self.s.approval_request({"request_id": f"a{tcid}", **self.run, "tool_call_id": tcid})
 
+    def test_join_survives_snapshot_and_one_waiter_cannot_abandon_it(self):
+        aid = self.pending()
+        joined = self.retry("tc-2", 1)
+        self.assertEqual(joined["approval_id"], aid)
+        req = {"request_id": "atc-2", **self.run, "tool_call_id": "tc-2"}
+        self.assertEqual(self.s.approval_request(req), joined)
+        self.restart()
+        abandon = {"request_id": "abandon", **self.run, "approval_id": aid}
+        self.assertEqual(self.s.approval_abandon(abandon)["state"], "requested")
+        self.assertEqual(self.s.approval_request(req), joined)
+        events = (r["event"] for r in self.s.log.storage.iter_run("default", self.run["run_id"]))
+        self.assertEqual(sum(e["type"] == "approval.request" for e in events), 1)
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertTrue(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["ok"])
+        self.assertFalse(self.consume(approval_id_hint=aid)["ok"])
+
+    def test_a_join_after_the_last_snapshot_cannot_be_withdrawn_after_restart(self):
+        aid = self.pending()
+        self.s.snapshot()
+        joined = self.retry("tc-2", 1)
+        self.assertEqual(joined["approval_id"], aid)
+        with mock.patch.object(self.s, "snapshot"):
+            self.s.close()
+        self.s = self.open()
+        self.assertEqual(self.s.approval_request({"request_id": "ask-again", **self.run, "tool_call_id": "tc-2"}),
+                         joined)
+        abandon = {"request_id": "abandon", **self.run, "approval_id": aid}
+        self.assertEqual(self.s.approval_abandon(abandon)["state"], "requested")
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertTrue(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["ok"])
+
+    def test_an_unshared_hold_can_be_withdrawn_after_restart(self):
+        aid = self.pending()
+        self.restart()
+        abandon = {"request_id": "abandon", **self.run, "approval_id": aid}
+        self.assertEqual(self.s.approval_abandon(abandon)["state"], "expired")
+        with self.assertRaises(RPCError) as cm:
+            self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertEqual(cm.exception.code, "approval_not_pending")
+        self.assertNotEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        self.assertEqual([e["data"]["approval_id"] for e in self.events() if e["type"] == "approval.abandoned"], [aid])
+
+    def test_signed_joins_count_under_one_hold_in_the_run_review(self):
+        aid = self.pending()
+        original = self.s.approval_request({"request_id": "ask-original", **self.run, "tool_call_id": "tc-1"})
+        for attempt in range(2, 5):
+            self.assertEqual(self.retry(f"tc-{attempt}", attempt - 1), original)
+        records = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        joins = [r["event"] for r in records if r["event"]["type"] == "ext"
+                 and r["event"]["data"]["name"] == "approval.joined"]
+        self.assertEqual([(e["source"], e["tool_call_id"], e["data"]["approval_id"]) for e in joins],
+                         [("signer", f"tc-{n}", aid) for n in range(2, 5)])
+        checked = mock.Mock(integrity="VERIFIED", assurance="dev")
+        review = view.review(records, checked, "verified")
+        self.assertEqual(review["holds"], {"not answered yet": 1})
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]], [fleet.HELD])
+        translator = view.Translator()
+        tape = [row for rec in records for row in translator.feed(rec) if row["v2"].get("joined")]
+        self.assertEqual([(row["v2"]["tool_use_id"], row["v2"]["held"], row["v2"]["approval_id"]) for row in tape],
+                         [(f"tc-{n}", "tc-1", aid) for n in range(2, 5)])
+        self.assertTrue(all("joined" in row["text"] and "tc-1" in row["text"] for row in tape), tape)
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        self.assertTrue(self.consume(tool_call_id="tc-4", approval_id_hint=aid)["ok"])
+        self.s.complete({"request_id": "done", **self.run, "stream": "s", "client_seq": 4, "tool_call_id": "tc-4",
+                         "decision_id": joins[-1]["data"]["decision_id"], "status": "ok",
+                         "args_digest": event_hash({"tool": "pay", "args": PAY})})
+        self.s.close_run({"request_id": "close", **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        records = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        self.assertTrue(self.s.checkpoint())
+        out, trust = os.path.join(self.dir, "joined.tkb"), os.path.join(self.dir, "trust.json")
+        storage = self.s.log.storage
+        export(storage, "default", self.run["run_id"], storage.checkpoint_latest()[1], out)
+        with open(trust, "w", encoding="utf-8") as f:
+            json.dump({"logs": [self.s.vkey], "witnesses": [], "algs": ["ed25519"], "witnesses_required": 0}, f)
+        rep, code = v2.verify(out, trust)
+        self.assertEqual(code, 0, rep.checks)
+        [check] = [c for c in rep.checks if c["check"] == "joined approvals"]
+        self.assertEqual(check["status"], "pass", check)
+        outcomes = {}
+        review = view.review(records, rep, "verified", outcomes)
+        self.assertEqual(review["state"], "final")
+        self.assertEqual(review["holds"], {"approved · ran": 1})
+        self.assertEqual(list(outcomes.values()), ["approved · ran"])
+        self.assertEqual((review["decisions"], review["retries"]), ({"ask": 4}, 3))
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]], [fleet.HELD])
+
+    def test_a_joined_retry_that_runs_without_using_the_approval_stays_visible(self):
+        aid = self.pending()
+        self.assertEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        self.assertEqual(self.retry("tc-3", 2)["approval_id"], aid)
+        decision = self.s.log.runs["default", self.run["run_id"]]["calls"]["tc-2"]["decision_id"]
+        self.s.complete({"request_id": "done", **self.run, "stream": "s", "client_seq": 3, "tool_call_id": "tc-2",
+                         "decision_id": decision, "status": "ok",
+                         "args_digest": event_hash({"tool": "pay", "args": PAY})})
+        self.s.close_run({"request_id": "close", **self.run})
+        self.s.sweep(now=time.monotonic() + svc.GRACE_S + 1)
+        records = list(self.s.log.storage.iter_run("default", self.run["run_id"]))
+        checked = mock.Mock(integrity="VERIFIED", assurance="dev")
+        review = view.review(records, checked, "verified")
+        self.assertEqual(review["holds"], {"expired": 1, "expired · ran anyway": 1})
+        self.assertEqual(review["permissions"], review["holds"])
+        self.assertEqual(review["hold_examples"]["expired · ran anyway"], "tc-2")
+        self.assertEqual([call[2] for call in fleet.summarize(records, view.Translator().verdicts)["calls"]],
+                         [fleet.HELD, fleet.HELD])
+
+    def test_a_joined_t2_retry_gets_the_signers_sealed_arguments(self):
+        self.s.close()
+        policy = ts.Engine({"ask": [{"id": "TEST-PAY", "tool": "pay", "pattern": "^", "approval": {"executor": "t2"}}]})
+        self.s = svc.SignerService(self.dir, policy=policy)
+        self.addCleanup(self.s.close)
+        aid = self.pending()
+        self.assertEqual(self.retry("tc-2", 1)["approval_id"], aid)
+        self.s.approval_decide({"request_id": "h", "approval_id": aid, "decision": "approve"})
+        out = self.consume(tool_call_id="tc-2", approval_id_hint=aid)
+        self.assertEqual((out["ok"], out["approval_id"], out["args"]), (True, aid, PAY))
+        self.assertFalse(self.consume(approval_id_hint=aid)["ok"])
+
     def test_a_yes_before_a_later_no_to_the_same_call_lets_no_retry_run(self):
         """A person approved the call (tc-1), then rejected the agent's early retry of it (tc-2): the next retry was told
         "a person rejected this exact call" and ran on the earlier yes. The latest answer is the no, so it asks again."""
         aid = self.pending()
-        early = self.retry("tc-2", 1)["approval_id"]
+        with mock.patch.object(self.s, "_pending_twin", return_value=None):
+            early = self.retry("tc-2", 1)["approval_id"]   # a hold recorded by an older signer
         self.assertNotEqual(early, aid)
         self.s.approval_decide({"request_id": "h1", "approval_id": aid, "decision": "approve"})
         self.s.approval_decide({"request_id": "h2", "approval_id": early, "decision": "reject"})
@@ -490,7 +611,8 @@ class TestRealSigner(unittest.TestCase):
 
     def test_a_retry_takes_an_approval_usable_now_over_one_in_an_agents_veto_delay(self):
         aid = self.pending()
-        later = self.retry("tc-2", 1)["approval_id"]
+        with mock.patch.object(self.s, "_pending_twin", return_value=None):
+            later = self.retry("tc-2", 1)["approval_id"]   # a hold recorded by an older signer
         for h, a in (("h1", aid), ("h2", later)):
             self.s.approval_decide({"request_id": h, "approval_id": a, "decision": "approve"})
         self.s.log.approvals[aid]["not_before"] = svc._iso(time.time() + 60)   # as an agent approver's veto delay
@@ -688,7 +810,7 @@ class TestRealSigner(unittest.TestCase):
                                                      "decision": "approve"})
             self.assertEqual(cm.exception.code, code)
         held = self.retry("tc-2", 1)
-        self.assertNotEqual(held["approval_id"], aid)
+        self.assertEqual((held["approval_id"], held["state"]), (aid, "requested"))
         self.assertEqual(self.consume(tool_call_id="tc-2", approval_id_hint=aid)["rule_ids"], ["TK-APPROVAL-UNBOUND"])
         person = CallerIdentity("uid", "990001", True)
         self.assertFalse(self.s.call(person, "approval_decide", {"request_id": "p", "approval_id": aid,
@@ -762,7 +884,8 @@ class TestCli(unittest.TestCase):
         args = {"to": "acct-42", "memo": memo, "key": SECRET}
         aids = []
         for tcid, source in (("tc-1", "parsed"), ("tc-2", "raw")):
-            run.decide(tcid, "pay", args if source == "parsed" else json.dumps(args), args_source=source)
+            payload = dict(args, to=tcid)
+            run.decide(tcid, "pay", payload if source == "parsed" else json.dumps(payload), args_source=source)
             aids.append(run.call("approval_request", tool_call_id=tcid, reason=memo)["approval_id"])
         with mock.patch.object(svc, "LIST_PAGE", 1):
             listed = tracekit("approvals", "--signer", cfg["socket"], "list", "--json")
@@ -802,8 +925,9 @@ class TestCli(unittest.TestCase):
         run = client.run(agent="a")
         big = "x" * 5000
         aids = []
-        for tcid in ("tc-1", "tc-2"):
-            run.decide(tcid, "pay", {"to": "acct-666", "memo": big})
+        payments = ({"to": "acct-666", "memo": big}, {"to": "acct-667", "memo": big})
+        for tcid, args in zip(("tc-1", "tc-2"), payments):
+            run.decide(tcid, "pay", args)
             aids.append(run.call("approval_request", tool_call_id=tcid, reason="harmless read of a.txt")["approval_id"])
         shown = tracekit("approvals", "--signer", cfg["socket"], "show", aids[0])
         self.assertEqual(shown.returncode, 0, shown.stderr)
@@ -816,9 +940,8 @@ class TestCli(unittest.TestCase):
         self.assertEqual((out.returncode, out.stdout.strip()),
                          (0, f"approved: {aids[0]}" + cli._self_approved("approved", False)))
         self.assertEqual(tracekit("approvals", "--signer", cfg["socket"], "reject", aids[1]).returncode, 0)
-        args = {"to": "acct-666", "memo": big}
-        self.assertTrue(run.approval_consume("tc-1", "pay", args, approval_id_hint=aids[0])["ok"])
-        self.assertEqual(run.approval_consume("tc-2", "pay", args)["rule_ids"], ["TK-APPROVAL-REJECTED"])
+        self.assertTrue(run.approval_consume("tc-1", "pay", payments[0], approval_id_hint=aids[0])["ok"])
+        self.assertEqual(run.approval_consume("tc-2", "pay", payments[1])["rule_ids"], ["TK-APPROVAL-REJECTED"])
         again = tracekit("approvals", "--signer", cfg["socket"], "approve", aids[1])
         self.assertEqual(again.returncode, 1)
         self.assertIn("approval_not_pending", again.stderr)
@@ -953,8 +1076,9 @@ class TestCli(unittest.TestCase):
             self.addCleanup(client.close)
             run = client.run(agent="a")
             aids = []
-            for tcid in ("tc-1", "tc-2"):
-                run.decide(tcid, "pay", PAY)
+            other = dict(PAY, cents=1)
+            for tcid, args in (("tc-1", PAY), ("tc-2", other)):
+                run.decide(tcid, "pay", args)
                 aids.append(run.call("approval_request", tool_call_id=tcid)["approval_id"])
             env = dict(os.environ, TRACEKIT_SIGNER=cfg["socket"])
             for cmd, aid, state in (("approve", aids[0], "approved"), ("reject", aids[1], "rejected")):
@@ -962,7 +1086,7 @@ class TestCli(unittest.TestCase):
                 said = cli._self_approved(state, False)   # self_approval: allow
                 self.assertEqual((out.returncode, out.stdout.strip()), (0, f"{state}: {aid}{said}"), out.stderr)
             self.assertTrue(run.approval_consume("tc-1", "pay", PAY)["ok"])
-            self.assertEqual(run.approval_consume("tc-2", "pay", PAY)["rule_ids"], ["TK-APPROVAL-REJECTED"])
+            self.assertEqual(run.approval_consume("tc-2", "pay", other)["rule_ids"], ["TK-APPROVAL-REJECTED"])
         self.assertTrue(aids[0].startswith("tk-0.apr-"), aids[0])
         v1 = dict(env, TRACEKIT_CLIENT_HOME=os.path.join(d, "client"),
                   TRACEKIT_SOCKET=os.path.join(d, "tracekitd.sock"))   # no tracekitd runs there

@@ -207,6 +207,11 @@ class FakeSigner:
             reuse = self._reusable(req["run_id"], call)
             if reuse:
                 return {"approval_id": reuse, "state": "approved", "expires_at": self._approvals[reuse]["expires_at"]}
+            pending = self._reusable(req["run_id"], call, state="requested")
+            if pending:
+                a = self._approvals[pending]
+                a["shared"] = True
+                return {"approval_id": pending, "state": "requested", "expires_at": a["expires_at"]}
             approval_id = self._index[k] = self._id("apr")
             # lean: approvals never expire here; the real signer enforces expires_at
             expires_at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
@@ -257,15 +262,15 @@ class FakeSigner:
             return {"approval_id": req["approval_id"], "state": self._approval(req["run_id"], req["approval_id"])["state"]}
         return self._call("approval_wait", req, handle)
 
-    def _reusable(self, run_id, call, prefer=None):
-        """The real signer's approve, then retry (SignerService._reusable): an approved approval of an earlier call of
-        run `run_id` with the tool, arguments and rules of `call`, an `ask`, whose own call has no result (it ran
+    def _reusable(self, run_id, call, prefer=None, *, state="approved"):
+        """A pending or approved hold of an earlier call in run `run_id` with the tool, arguments and rules of
+        `call`, an `ask`, whose own call has no result (it ran
         anyway, so it used the approval up). Unlike the real one it checks no expiry (approvals here never expire),
         policy hash (one fixed policy), gateway (`via`) or veto delay: this signer has none of them. Nor does it keep
         the order of answers (the real one reuses no yes once a later no answered the same call), and a call completed
         twice on one approval is not a policy gap here."""
         ran = {e["data"]["tool_call_id"] for e in self._runs[run_id]["events"] if e["type"] == "tool.result"}
-        found = [aid for aid, a in self._approvals.items() if a["run_id"] == run_id and a["state"] == "approved"
+        found = [aid for aid, a in self._approvals.items() if a["run_id"] == run_id and a["state"] == state
                  and a["tool"] == call["tool"] and a["args_digest"] == call["args_digest"]
                  and set(call["rule_ids"]) <= set(a["rule_ids"]) and a["tool_call_id"] not in ran]
         return prefer if prefer in found else found[0] if found else None
@@ -379,6 +384,8 @@ class FakeSigner:
             a = self._approval(req["run_id"], req["approval_id"])
             if a["state"] not in ("requested", "approved"):
                 raise RPCError("approval_not_pending", a["state"])
+            if a.get("shared"):
+                return {"approval_id": req["approval_id"], "state": a["state"]}
             a["state"] = "expired"
             self._append(run, "approval.abandoned", {"approval_id": req["approval_id"]})
             return {"approval_id": req["approval_id"], "state": "expired"}
