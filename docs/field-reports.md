@@ -79,7 +79,7 @@ of the calls it matched, marked as `report --share` marks it.
 
 An agent name is printed only when it is one Tracekit's own hooks and tools give a run (`agentsh`, `antigravity`, `claude-code`, `cline`, `codebuddy-code`, `codex`, `copilot`, `crush`, `cursor`,
 `devin`, `droid`, `gemini-cli`, `goose`, `gptme`, `jcode`, `kilo`, `kiro-cli`, `open-interpreter`, `openclaw`, `opencode`,
-`openhands`, `qwen-code`, `tracekit-why`). Any other is counted as `other`: an SDK or framework run is named by your code or after your script's
+`openhands`, `pi`, `qwen-code`, `tracekit-why`). Any other is counted as `other`: an SDK or framework run is named by your code or after your script's
 file (`tracekit.instrument()`), it can name a customer or a project, and an agent can register its run under any name
 it likes. A rule id is printed only when it is one of the shipped packs', an engine check's or the signer's own; a rule
 of a policy you wrote is counted as `custom rule`, all such rules together. `tracekit report --share`

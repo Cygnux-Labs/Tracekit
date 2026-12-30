@@ -3369,6 +3369,16 @@ class Versions(unittest.TestCase):
         self.assertEqual(sorted(r["detail"].split(" hooks in ")[0] for r in rows if "not probed" in r["detail"]),
                          ["the interpreter", "the qwen"], rows)
 
+    def test_a_relative_pi_coding_agent_dir_does_not_make_a_project_file_yours(self):
+        """Pi reads its extensions from $PI_CODING_AGENT_DIR (agent_hooks.config_path): a relative one isn't the user's."""
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": "relp"}):
+            mine, relative = doctor._user_hook_files()
+            self.assertNotIn(os.path.realpath(agent_hooks.config_path("pi")), mine)
+        self.assertIn("PI_CODING_AGENT_DIR", relative)
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": os.path.join(self.d, "pa")}):
+            self.assertIn(os.path.realpath(os.path.join(self.d, "pa", "extensions", "tracekit.ts")),
+                          doctor._user_hook_files()[0])
+
     def test_a_relative_home_makes_no_record_yours(self):
         """Final review of #512: with HOME (USERPROFILE on Windows) relative and TRACEKIT_CLIENT_HOME unset, init's record
         was read from the working directory, and the absolute settings path a planted one names counted as the user's."""

@@ -1,7 +1,7 @@
 """Codex CLI, Cursor, Gemini CLI, OpenCode, Kilo Code, goose, Qwen Code, Factory Droid, Antigravity CLI, Crush, Devin,
-Cline, gptme, OpenHands, GitHub Copilot CLI, CodeBuddy Code, jcode and Kiro CLI hooks on the v2 signer RPC.
+Cline, gptme, OpenHands, GitHub Copilot CLI, CodeBuddy Code, jcode, Kiro CLI and Pi hooks on the v2 signer RPC.
 
-    python -I -m tracekit.integrations.harness_hooks codex|cursor|gemini|opencode|kilo|goose|qwen|droid|antigravity|crush|devin|cline|gptme|openhands|copilot|codebuddy|jcode|kiro|interpreter EVENT
+    python -I -m tracekit.integrations.harness_hooks codex|cursor|gemini|opencode|kilo|goose|qwen|droid|antigravity|crush|devin|cline|gptme|openhands|copilot|codebuddy|jcode|kiro|interpreter|pi EVENT
     (wired by `tracekit init --dev --v2 --agent NAME`, or as root by `tracekit init --v2 --user AGENT --agent NAME`)
 
 The command names the harness's hook event it is configured for (as its config file names it: PreToolUse, preToolUse,
@@ -120,7 +120,8 @@ def said_since(harness, p, stderr, end=None):
     """Record what the model said since the session's last hook (see the module docstring), by the hook's deadline
     `end` (claude_code.deadline). Never raises."""
     if harness in ("droid", "antigravity", "devin", "cline", "gptme", "openhands", "copilot", "codebuddy", "jcode",
-                   "kiro", "opencode", "kilo", "goose"):   # lean: their transcript formats are not read; model text unrecorded
+                   "kiro", "opencode", "kilo", "goose", "pi"):   # lean: their transcript formats are not read; model text
+        # unrecorded
         return
     sid = (p.get("conversation_id") or p.get("session_id") if harness == "cursor" else
            p.get("session_id") or (os.environ.get("GEMINI_SESSION_ID") if harness == "gemini" else None))
