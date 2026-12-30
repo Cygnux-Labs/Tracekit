@@ -1228,7 +1228,8 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
     """StoreFeed's `content` for the dev signer's store: the retained arguments of a run's decisions and content of its
     model exchanges, read with `content_get` (the dev signer keeps them and grants this user content_read:
     service.dev_content), each item opening its record's commitment (why.signed.vault_content: EvidenceAlert when one
-    doesn't, and nothing is shown; content redaction changed is left out). Each read, of up to `chunk` records
+    doesn't, and nothing is shown; content redaction changed is left out; `salts`, a dict, gets each opened item's
+    salt by run_seq). Each read, of up to `chunk` records
     (default vault_content's), is one signed content.accessed record naming `purpose`. `connect()`: the client
     (default Client(), which starts the dev signer when none runs). A
     refusal (TRACEKIT_DEV_CONTENT=0, or a signer from before 1.2.2) stops it for good; while the signer is down or
@@ -1241,7 +1242,7 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
         (say or (lambda s: print(f"{purpose}: {s}", file=sys.stderr, flush=True)))(
             f"calls show their rules, not their arguments: {text}")
 
-    def read(run_id, records):
+    def read(run_id, records, salts=None):
         if state["off"]:
             return {}
         out = {}
@@ -1249,7 +1250,8 @@ def dev_content_source(purpose="tracekit view", connect=None, say=None, chunk=No
             state["client"] = state["client"] or (connect or Client)()
             # content redaction changed opens no commitment: not shown as what the record holds
             out = {seq: content for seq, content, opened in vault_content(state["client"], records, purpose,
-                                                                          **({"chunk": chunk} if chunk else {}))
+                                                                          **({"chunk": chunk} if chunk else {}),
+                                                                          salts=salts)
                    if opened}
         except RPCError as e:
             state["off"] = True
