@@ -37,9 +37,10 @@ bundle once it verifies (what `tracekit observe` runs), on this server, token an
 
     tracekit view [--dev | --config signer.yaml | --data-dir DIR | --ledger [HOME] | --bundle FILE] [--log-vkey VKEY]
                   [--host H] [--port N] [--tls-cert FILE --tls-key FILE | --insecure-http] [--why DIR]
-                  [--allow-program SPEC] [--ingest-token TOKEN] [--webhook URL] [--approval ID] [--transcripts DIR]
-                  [--prices FILE]
+                  [--allow-program SPEC] [--ingest-token TOKEN] [--webhook URL] [--approval ID | --run ID]
+                  [--transcripts DIR] [--prices FILE]
 
+`--run ID` adds `#run=ID` to the printed link: the page opens that run's page.
 `--approval ID` adds `#approval=ID` to the printed link: the page opens the call that approval held. The TIPS page
 (tracekit/tips.py) reads the store's rows and, with the dev store or `--transcripts DIR`, Claude Code's transcripts,
 read-only, for the token only. The FLEET page (tracekit/fleet.py, experimental) adds up the runs that verified over 24 hours,
@@ -89,7 +90,7 @@ from .policy2.engine import Engine
 from .sdk.client import Client, Incompatible, SignerUnavailable
 from .signer.labels import NOTE_TAIL
 from .signer.pipeline import APP_RAN, SIGNER_RUN
-from .signer.rpc_schema import RPCError
+from .signer.rpc_schema import ID, RPCError, validate
 from .signer.service import data_dir_at, dev_data_dir, dev_witnesses, load_config, lookup, read_vkeys, reader
 from .storage.base import StorageChanged, StorageCorrupt, StorageUnavailable
 from .storage.file import NOTE
@@ -2401,8 +2402,10 @@ def main(argv=None):
                     help="a bearer token /v1/ingest takes for why logs, and nothing else (repeatable; default: the "
                          "viewer's token)")
     ap.add_argument("--webhook", help="POST each new high why alert here as JSON (Slack-compatible)")
-    ap.add_argument("--approval", metavar="ID", help="start the viewer and print a link that opens the call approval "
-                                                     "ID held (`tracekit approvals show ID` names it)")
+    o = ap.add_mutually_exclusive_group()
+    o.add_argument("--approval", metavar="ID", help="start the viewer and print a link that opens the call approval "
+                                                    "ID held (`tracekit approvals show ID` names it)")
+    o.add_argument("--run", metavar="ID", help="start the viewer and print a link that opens the page of run ID")
     ap.add_argument("--transcripts", metavar="DIR", help="Claude Code transcripts the TIPS page reads, read-only "
                                                          "(default with the dev store: $CLAUDE_CONFIG_DIR/projects or "
                                                          "~/.claude/projects)")
@@ -2412,6 +2415,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.approval and not re.fullmatch(r"([a-z0-9-]+\.)?apr-[0-9a-f]{32}", a.approval):
         print(f"tracekit view: --approval takes an approval id (apr- and 32 hex digits), not {a.approval!r}",
+              file=sys.stderr)
+        return 2
+    if a.run is not None and validate(ID, a.run):
+        print(f"tracekit view: --run takes a run id (1 to 128 letters, digits, '.', '_', ':' or '-'), not {a.run!r}",
               file=sys.stderr)
         return 2
     transcripts = a.transcripts and os.path.abspath(os.path.expanduser(a.transcripts))
@@ -2523,7 +2530,8 @@ def main(argv=None):
         host = {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1"}.get(a.host, a.host)
         print(f"tracekit view on {scheme}://{f'[{host}]' if ':' in host else host}:{srv.server_address[1]}/"
               + ("" if os.environ.get("TRACEKIT_VIEW_TOKEN") else f"?token={token}")
-              + (f"#approval={a.approval}" if a.approval else "") + "  (open it in a browser; Ctrl-C stops the viewer)\n"
+              + (f"#approval={a.approval}" if a.approval else f"#run={a.run}" if a.run else "")
+              + "  (open it in a browser; Ctrl-C stops the viewer)\n"
               + (f"  reading {len(runs.logs)} Postgres logs, read-only" if runs else
                  f"  reading the bundle {a.bundle}, verified, read-only" if a.bundle else
                  f"  reading the ledger {feed.path}, read-only" if v1 else f"  reading why logs alone: {why.root}" if alone

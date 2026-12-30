@@ -2265,6 +2265,30 @@ class View(unittest.TestCase):
             self.assertEqual(view.main(["--data-dir", self.d, "--approval", aid + "&x=<b>"]), 2)
         self.assertIn("--approval takes an approval id", err.getvalue())
 
+    def test_run_prints_the_link_that_opens_the_run(self):
+        """#1380: a run opened only through a #run=ID link a person had to put together: `--run ID` ends the printed
+        link with #run=ID, which the page follows; anything else than a run id the signer takes (rpc_schema.ID) is
+        refused, not put in the link, and --run and --approval don't go together."""
+        run_id = "ci:build-42.step_1"
+        before = {t.ident for t in threading.enumerate()}
+        with mock.patch.object(view, "server") as server, mock.patch.object(view.Store, "watch"), \
+                mock.patch.object(view.signal, "signal"), mock.patch.dict(os.environ), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("TRACEKIT_VIEW_TOKEN", None)
+            server.return_value.serve_forever.side_effect = KeyboardInterrupt
+            server.return_value.server_address = ("127.0.0.1", 7778)
+            self.assertEqual(view.main(["--data-dir", self.d, "--run", run_id]), 0)
+        self.assertEqual([t for t in threading.enumerate() if t.ident not in before and t.is_alive()], [])
+        self.assertIn(f"http://127.0.0.1:7778/?token={server.call_args[0][3]}#run={run_id} ", out.getvalue())
+        for bad in ("", run_id + "&x=<b>", "a b", "r\n", "r" * 129):
+            with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(view.main(["--data-dir", self.d, "--run", bad]), 2)
+                self.assertIn("--run takes a run id", err.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as e:
+            view.main(["--data-dir", self.d, "--run", run_id, "--approval", "apr-" + "0" * 32])
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("argument --approval: not allowed with argument --run", err.getvalue())
+
     def test_the_start_lines_are_plain_and_the_link_is_one_a_browser_opens(self):
         """A new user's walkthrough: the viewer's lines said "trust pins this store's own log.vkey: dev assurance",
         an any-address bind printed http://0.0.0.0:..., which a browser doesn't open, --host and --port had no help, and
