@@ -14,6 +14,7 @@ signer's (find, match).
 import argparse
 import json
 import os
+import time
 import socket
 import socketserver
 import struct
@@ -59,6 +60,26 @@ def start_time(pid):
     """Kernel start time of pid: with the pid, it names one process instance."""
     st = _stat(pid)
     return st and st[1]
+
+
+def started_at(start_time):
+    """The Unix time a process of kernel start time `start_time` started (Linux: clock ticks since boot, read to a
+    tick; macOS: microseconds since the epoch); None when it can't be told."""
+    try:
+        if sys.platform == "darwin":
+            return int(start_time) / 1e6
+        boot = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+        return boot + int(start_time) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def tick():
+    """How far early started_at can read: one clock tick on Linux (/proc floors a start time to it)."""
+    try:
+        return 1 / os.sysconf("SC_CLK_TCK") if LINUX else 0.0
+    except (OSError, ValueError):
+        return 0.0
 
 
 def _exe(pid):

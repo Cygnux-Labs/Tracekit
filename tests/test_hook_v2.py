@@ -1800,6 +1800,28 @@ class LaterRuns(unittest.TestCase):
         self.assertEqual(self.mail("s4", "t1")[:3], (2, True, "partial"))   # no SessionStart: Claude Code went on
 
 
+class ParentClaim(unittest.TestCase):
+    """The run and call the environment names as what started the agent go to register_run as a claim."""
+    hook, events, run_handle = HookV2.hook, HookV2.events, HookV2.run_handle
+
+    def setUp(self):
+        HookV2.setUp(self)
+
+    def registered(self, sid, **env):
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(self.hook("SessionStart", sid=sid, source="startup"), (0, ""))
+            self.hook("PreToolUse", sid=sid, tool_name="Read", tool_input={"file_path": "a.txt"}, tool_use_id="t1")
+        return next(e["data"] for e in self.events(sid) if e["type"] == "run.registered")
+
+    def test_both_names_are_a_claim_and_one_alone_or_a_bad_id_is_none(self):
+        both = {"TRACEKIT_PARENT_RUN": "run-p", "TRACEKIT_PARENT_CALL": "toolu_1"}
+        self.assertEqual(self.registered("s1", **both)["parent_link"],
+                         {"basis": "claimed", "run_id": "run-p", "tool_call_id": "toolu_1"})   # dev mode: never observed
+        self.assertNotIn("parent_link", self.registered("s2", TRACEKIT_PARENT_RUN="run-p"))
+        self.assertNotIn("parent_link", self.registered("s3", **{**both, "TRACEKIT_PARENT_CALL": "a b"}))
+        self.assertNotIn("parent_link", self.registered("s4"))
+
+
 @unittest.skipUnless(os.name == "posix", "as HookV2")
 class HeldCalls(unittest.TestCase):
     """The default (no TRACEKIT_APPROVAL_WAIT): a held call is blocked at once, saying how to approve it; once a person

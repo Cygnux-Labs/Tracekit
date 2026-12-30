@@ -17,9 +17,7 @@ from tracekit.verify import v2  # noqa: E402
 def reference(case):
     """What the reference verifier says of `case`, as run_kit.run reads a verifier's report."""
     rep, code = v2.verify(os.path.join(TESTS, case["input"]), os.path.join(TESTS, case["trust"]))
-    return {"exit": code, "verdict": kit.verdict(rep.integrity),
-            "level": rep.assurance.split(";")[0].strip() if code == 0 else None,
-            "failed": [c["check"] for c in rep.checks if c["status"] == "fail"]}
+    return kit.read({"exit_code": code, "integrity": rep.integrity, "assurance": rep.assurance, "checks": rep.checks})
 
 
 class Kit(unittest.TestCase):
@@ -33,7 +31,7 @@ class Kit(unittest.TestCase):
         for c in self.cases:
             with self.subTest(c["name"]):
                 self.assertTrue(c["decided_by"].startswith("proposed: " if c.get("proposed") else "§"), c)
-                self.assertEqual(set(c) - {"addon", "needs", "proposed"},
+                self.assertEqual(set(c) - {"addon", "needs", "proposed", "warns"},
                                  {"name", "input", "trust", "exit", "verdict", "level", "failed_check", "decided_by"})
         self.assertEqual(len({c["name"] for c in self.cases}), len(self.cases))
         for p in self.kit["primitives"]:

@@ -67,7 +67,7 @@ field that a table does not list is refused, as Versioning says; the notes do no
 
 ## Versioning
 
-The contract has one version number, and this page describes version 32. A released version never changes: any change to
+The contract has one version number, and this page describes version 33. A released version never changes: any change to
 a request or an answer is a new version.
 
 A signer serves a range of versions, from 15 up to its own highest. A client sends `hello` first, which is not one of
@@ -104,6 +104,7 @@ A call or field that this page does not list below was already in version 15. Th
 | 30 | `observe_workspace`: the hook's report of what changed on disk around a tool call, which the signer records as an `ext` record `workspace.effect` ([format](format-v2.md#3-events)); `complete`'s `app_allowed`: the hook says the app's own prompt allowed a held call, which a same-user signer records as an `ext` record `approval.harness`, the app's word and never an approval; `spool`: the hook's account of the calls it kept while the signer was down, which the signer records as `ext` records `spool.window` and `spool.event` ([format](format-v2.md#spool)); `register_run`'s answer's `spool_key`; a `client_counter_gap`'s `from_ts` and `to_ts`; `constraint_lift`: a later prompt of the person lifts a live constraint, which the signer records as an `ext` record `constraint.lifted` |
 | 31 | `observe_workspace`'s `head`: the repository's HEAD commit the hook's look saw (git status's `# branch.oid`, or `(initial)` before the first commit), which the signer records in the `ext` record `workspace.effect` as the hook's word: where the work happened |
 | 32 | `review_finding`'s TK-X115, an install denial contradicted by the run |
+| 33 | `register_run`'s `parent_claim`: the run and call the caller says started this run, without the parent's token; the signer records it in `run.registered` as a claim ([coding agents](coding-agents.md#a-child-agents-run-and-the-call-that-started-it)) |
 
 ## Errors
 
@@ -235,7 +236,8 @@ user, unless `TRACEKIT_DEV_CONTENT=0`.
 
 Starts a run, which is one agent session, and returns its `run_id` and a run token. Every later call for the run
 presents that token. The signer records the start as `run.registered`. A sub-agent sends its parent's run token in
-`parent`, which links the two runs. The fields `tenant`, `source`, `analyzes`, `replay_of` and `box` are for special
+`parent`, which links the two runs. A run that cannot present a parent's token may name the run and call it says
+started it in `parent_claim`; that is recorded as a claim, never as proven. The fields `tenant`, `source`, `analyzes`, `replay_of` and `box` are for special
 callers: the signer refuses them unless its configuration allows the caller to use them. The answer's `fail_modes` says,
 for each tool class and for `default`, whether a call may run when the client cannot reach the signer: `open` lets it
 run unrecorded, and `closed` stops it. A tool class with no entry follows `default`; only with no `default` either does it fail closed.
@@ -263,6 +265,9 @@ lists `register_run`. A box's agent channel may call it too.
 | `parent` | object | no |  |
 | `parent.run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
 | `parent.run_token` | text | yes | 1 to 1024 characters |
+| `parent_claim` | object | no |  |
+| `parent_claim.run_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
+| `parent_claim.tool_call_id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
 | `caller` | text | no | up to 256 characters; matches `^[a-z0-9_]+:[^\n]+(?![\s\S])` |
 | `box` | object | no |  |
 | `box.id` | text | yes | 1 to 128 characters; matches `^[A-Za-z0-9._:-]+(?![\s\S])` |
@@ -1625,7 +1630,7 @@ lists `status`. A box's agent channel may call it too.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `rpc_version` | always `32` | yes |  |
+| `rpc_version` | always `33` | yes |  |
 | `signer` | object | yes |  |
 | `signer.name` | text | yes | up to 128 characters |
 | `signer.version` | text | yes | up to 64 characters |
